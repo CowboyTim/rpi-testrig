@@ -12,6 +12,18 @@ only device on that port, so no powered hub is needed. Interfaces:
 All three run as interfaces of one USB device under TinyUSB. The ESP32-S3 is flashed and
 reset over its own USB or UART, so the test loop needs no person.
 
+## Decisions
+
+- **No WiFi or BLE on the device.** Considered for loading images, rejected as too bulky
+  for a test device. Images are uploaded over a serial link instead.
+- **Two-chip rig.** A second chip acts as a bridge: it presents a CDC serial port to the PC
+  and forwards to the device S3 over SPI. CDC is plain serial and needs no host driver.
+  Speed is about 0.5–1 MB/s, versus about 90 KB/s on a UART at 921600 baud (estimates, not measured).
+  The bridge is an ESP32-C3 or an S3, not yet chosen.
+- **Image in PSRAM.** The image lives in PSRAM and is lost on an S3 reset. Flash is not used
+  for the image, so flash wear is not a factor.
+- **Device S3 has its own supply,** not the Pi's, so it stays up while the Pi power-cycles.
+
 ## Why it matters
 
 The Pi boots from USB in the preferred test. A small SD card holds only `bootcode.bin`.
