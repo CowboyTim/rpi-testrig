@@ -1,0 +1,72 @@
+# Plan: ESP32-S3 USB test device
+
+## Goal
+
+One ESP32-S3 as a composite USB device on the Raspberry Pi Zero W's OTG port. It is the
+only device on that port, so no powered hub is needed. Interfaces:
+
+1. HID keyboard
+2. HID mouse
+3. Mass storage (bulk-only transport) serving a FAT32 image
+
+All three run as interfaces of one USB device under TinyUSB. The ESP32-S3 is flashed and
+reset over its own USB or UART, so the test loop needs no person.
+
+## Why it matters
+
+The Pi boots from USB in the preferred test. A small SD card holds only `bootcode.bin`.
+`start.elf`, `fixup.dat`, `config.txt` and `kernel.img` come from a USB mass-storage device
+on the OTG port. Success means the ESP32-S3 replaces the SD card as the normal boot medium.
+Keyboard and mouse input on the Pi is also needed.
+
+## Host side (Pi, rpi-basic; untested on the board)
+
+- The Pi's DWC2 host already handles HID keyboard and mass storage, but not a composite
+  device with several interfaces, and not a mouse.
+- Parsing multiple interfaces per device is the main host-side work.
+- Fallback if composite fails on the host: a Teensy 4 running the PJRC keyboard/mouse
+  example for HID, plus a separate storage path. Not preferred.
+
+## ESP32-S3 TODO
+
+1. TinyUSB composite device: HID keyboard, HID mouse, mass storage (bulk-only transport;
+   SCSI INQUIRY, READ CAPACITY, READ(10), WRITE(10)).
+2. Mass storage serves a FAT32 image from flash or PSRAM. Use the image format from
+   rpi-basic `tools/mkfat32.py` (boot files and long names).
+3. Keyboard and mouse reports driven by commands from the I2C master.
+4. Firmware update over the board's USB-serial port (`/dev/ttyACM*`), so `kernel.img` and
+   the test image can change without touching the device. Done by `deploy.py`.
+5. Optional, later: power-reset relay on the Pi's supply (planned, not decided).
+
+## I2C debug link
+
+The Pi is the I2C slave; the ESP32-S3 is the master. The Pi answers at 7-bit address
+`0x42` on BSC pins 18 (SDA) and 19 (SCL). The wire format is in
+[I2C_PROTOCOL.md](I2C_PROTOCOL.md). That file is the contract between the two projects.
+When the Pi side changes, update it here and say so in the change.
+
+The Pi side is currently at BIOS version 19.
+
+## Unverified on the board
+
+- BSC slave pins (18/19) and the FIFO depth. The datasheet does not give the FIFO depth.
+- Composite USB configuration on the Pi's DWC2 host.
+- The mouse on the Pi's host.
+
+## Next steps
+
+1. Firmware is an Arduino sketch (`usbdev/usbdev.ino`, arduino-esp32 4.0.0, esp32s3). The core
+   supports a composite device (HID keyboard, HID mouse and device-side MSC), so the sketch builds
+   for it. The composite firmware runs on the USB-C (OTG) port, so flashing goes through the ROM
+   download mode on the same port (hold BOOT, press RESET).
+   Verified on Linux (dmesg): VID 303a PID 1001, product "ESP32S3_DEV", serial `9C139EF05078`
+   (the MAC without colons). Interfaces: HID keyboard (`hid-generic`, input16), HID mouse
+   (input17), mass storage (`usb-storage`, 64 MB "usbdev test disk", write-protected, zeros).
+   Not yet verified: the mouse on a Pi host, the control UART, and a FAT32 image in place of zeros.
+2. The test image is uploaded over the control UART into PSRAM (`load <len> <crc32>`), not stored in
+   flash. The S3 has its own power supply, so the image survives Pi power cycles. It is lost on an S3
+   reset, so the tester uploads after any reset. The SD card holds the fixed loader kernel.
+3. Control UART (UART1, GPIO4/RX, GPIO5/TX) carries a line protocol for the keyboard, mouse and upload.
+   Command set is a first proposal in the sketch header. Pins to confirm against the board.
+4. Get the composite device enumerating on a host PC before touching the Pi.
+5. Implement the I2C slave-protocol client on the ESP32-S3 against the Pi's `dbg.h`.

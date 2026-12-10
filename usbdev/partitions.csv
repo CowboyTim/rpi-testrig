@@ -1,0 +1,5 @@
+# usbdev: 4 MB flash (ESP32-S3, XMC 4MB). No OTA and no data partition: the test image
+# lives in PSRAM (uploaded over the control UART), so the app gets the rest of flash.
+# Name,   Type, SubType, Offset,   Size,
+nvs,      data, nvs,     0x9000,   0x5000,
+app0,     app,  factory, 0x10000,  0x3F0000,

@@ -1,0 +1,15 @@
+# Boards for deploy.py. One table per physical board.
+#
+# Flashing goes over the board's USB-serial port (/dev/ttyACM*). When the board runs
+# the USB-Serial/JTAG console, its USB serial number is its MAC: deploy.py finds the
+# board by that, with no reset and no esptool call. Check on the bench with
+# "python3 deploy.py list" before relying on it.
+#   mac  = MAC as esptool prints it ("python3 deploy.py identify <port>")
+#   chip = esp32s3 (selects the arduino-cli FQBN and esptool --chip)
+#   role = DEVICE (the usbdev sketch)
+#   port = optional; used when the board has no mac, or when its USB serial is not its MAC
+#
+[boards.usbdev1]
+mac  = "9C:13:9E:F0:50:78"
+chip = "esp32s3"
+role = "DEVICE"

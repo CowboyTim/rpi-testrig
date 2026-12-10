@@ -1,0 +1,6 @@
+# deploy.py build output and caches
+dist/
+.build/
+.arduino15/
+__pycache__/
+usbdev/build/
