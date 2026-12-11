@@ -16,6 +16,21 @@
 //   move <dx> <dy>            relative mouse move (steps of at most 127)
 //   click l|r|m               mouse button click
 //
+// SPI link from the bridge (ESP32-C3, role BRIDGE). The bridge is the SPI master; this board is
+// the slave. Frames are 32 bytes, full duplex, MSB first, SPI mode 0. The reply to frame N is
+// sent during frame N+1, so the bridge sends a NOP frame to collect it. READY is high while this
+// board can accept the next frame.
+//   request:  [0]=0xB1 [1]=seq [2]=cmd [3]=len [4..4+len)=payload [31]=sum of bytes 0..30
+//   reply:    [0]=0xB2 [1]=seq [2]=cmd [3]=len [4]=status [5..4+len)=data [31]=sum
+//   status: 0 ok, 1 bad frame, 2 unknown command
+//   cmd 0x00 NOP (no action, idle reply)
+//   cmd 0x01 PING                    -> data "pong"
+//   cmd 0x10 KBD_TEXT  payload: ASCII to type (up to 27 bytes)
+//   cmd 0x11 KBD_RAW   payload: action (0 down, 1 up, 2 tap), HID usage
+//   cmd 0x20 MOUSE_MOVE  payload: dx int16 LE, dy int16 LE (split into steps of 127)
+//   cmd 0x21 MOUSE_BUTTON payload: action (0 down, 1 up, 2 click), mask (1 left, 2 right, 4 middle)
+//   cmd 0x22 MOUSE_WHEEL payload: wheel int8
+//
 // Needs ARDUINO_USB_MODE=0 (TinyUSB on OTG) and PSRAM=enabled. deploy.py sets both. The console
 // is UART0 (GPIO43/44): the USB-Serial/JTAG port is off in this mode.
 
@@ -30,6 +45,10 @@
 #include "USBHIDKeyboard.h"
 #include "USBHIDMouse.h"
 #include "USBMSC.h"
+#include "driver/spi_slave.h"
+#include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -222,6 +241,190 @@ static void poll_control() {
   }
 }
 
+// ---- SPI link from the bridge ---------------------------------------------------
+
+// SPI2 (FSPI) pins on the S3: the default FSPI pins, and clear of the USB, console,
+// control UART and PSRAM pins. First choice; confirm against the board.
+static const int SPI_CS = 10;
+static const int SPI_SCLK = 12;
+static const int SPI_MOSI = 11;
+static const int SPI_MISO = 13;
+static const int SPI_READY = 9;        // output: high while a frame can be accepted
+
+static const uint8_t FRAME_LEN = 32;
+static const uint8_t FRAME_PAYLOAD_MAX = 27;
+static const uint8_t REQ_MAGIC = 0xB1;
+static const uint8_t REP_MAGIC = 0xB2;
+
+enum : uint8_t {
+  CMD_NOP = 0x00,
+  CMD_PING = 0x01,
+  CMD_KBD_TEXT = 0x10,
+  CMD_KBD_RAW = 0x11,
+  CMD_MOUSE_MOVE = 0x20,
+  CMD_MOUSE_BUTTON = 0x21,
+  CMD_MOUSE_WHEEL = 0x22,
+};
+enum : uint8_t { ST_OK = 0, ST_BAD = 1, ST_UNKNOWN = 2 };
+
+static DMA_ATTR uint8_t spi_rx[FRAME_LEN];
+static DMA_ATTR uint8_t spi_tx[2][FRAME_LEN];   // double buffer: one queued, one being built
+static int spi_tx_cur = 0;
+
+static uint8_t frame_sum(const uint8_t *f) {
+  uint8_t s = 0;
+  for (int i = 0; i < FRAME_LEN - 1; i++) {
+    s += f[i];
+  }
+  return s;
+}
+
+static void build_reply(uint8_t *out, uint8_t seq, uint8_t cmd, uint8_t status,
+                        const uint8_t *data, uint8_t n) {
+  memset(out, 0, FRAME_LEN);
+  out[0] = REP_MAGIC;
+  out[1] = seq;
+  out[2] = cmd;
+  out[3] = (uint8_t)(1 + n);
+  out[4] = status;
+  if (n) {
+    memcpy(out + 5, data, n);
+  }
+  out[FRAME_LEN - 1] = frame_sum(out);
+}
+
+// Runs one request and writes the reply frame to 'out'.
+static void spi_execute(const uint8_t *req, uint8_t *out) {
+  if (req[0] != REQ_MAGIC || frame_sum(req) != req[FRAME_LEN - 1] || req[3] > FRAME_PAYLOAD_MAX) {
+    build_reply(out, 0, 0, ST_BAD, NULL, 0);
+    return;
+  }
+  uint8_t seq = req[1], cmd = req[2], len = req[3];
+  const uint8_t *p = req + 4;
+  switch (cmd) {
+    case CMD_NOP:
+      build_reply(out, seq, cmd, ST_OK, NULL, 0);
+      return;
+    case CMD_PING:
+      build_reply(out, seq, cmd, ST_OK, (const uint8_t *)"pong", 4);
+      return;
+    case CMD_KBD_TEXT:
+      for (uint8_t i = 0; i < len; i++) {
+        Keyboard.write(p[i]);
+      }
+      break;
+    case CMD_KBD_RAW:
+      if (len < 2) {
+        build_reply(out, seq, cmd, ST_BAD, NULL, 0);
+        return;
+      }
+      if (p[0] == 0 || p[0] == 2) {
+        Keyboard.pressRaw(p[1]);
+      }
+      if (p[0] == 1 || p[0] == 2) {
+        Keyboard.releaseRaw(p[1]);
+      }
+      break;
+    case CMD_MOUSE_MOVE: {
+      if (len < 4) {
+        build_reply(out, seq, cmd, ST_BAD, NULL, 0);
+        return;
+      }
+      int dx = (int16_t)(p[0] | (p[1] << 8));
+      int dy = (int16_t)(p[2] | (p[3] << 8));
+      mouse_move(dx, dy);
+      break;
+    }
+    case CMD_MOUSE_BUTTON: {
+      if (len < 2) {
+        build_reply(out, seq, cmd, ST_BAD, NULL, 0);
+        return;
+      }
+      uint8_t mask = p[1];
+      if (p[0] == 0) {
+        if (mask & 1) Mouse.press(MOUSE_LEFT);
+        if (mask & 2) Mouse.press(MOUSE_RIGHT);
+        if (mask & 4) Mouse.press(MOUSE_MIDDLE);
+      } else if (p[0] == 1) {
+        if (mask & 1) Mouse.release(MOUSE_LEFT);
+        if (mask & 2) Mouse.release(MOUSE_RIGHT);
+        if (mask & 4) Mouse.release(MOUSE_MIDDLE);
+      } else {
+        if (mask & 1) Mouse.click(MOUSE_LEFT);
+        if (mask & 2) Mouse.click(MOUSE_RIGHT);
+        if (mask & 4) Mouse.click(MOUSE_MIDDLE);
+      }
+      break;
+    }
+    case CMD_MOUSE_WHEEL:
+      if (len < 1) {
+        build_reply(out, seq, cmd, ST_BAD, NULL, 0);
+        return;
+      }
+      Mouse.move(0, 0, (int8_t)p[0]);
+      break;
+    default:
+      build_reply(out, seq, cmd, ST_UNKNOWN, NULL, 0);
+      return;
+  }
+  build_reply(out, seq, cmd, ST_OK, NULL, 0);
+}
+
+// Keeps one SPI transaction queued at all times. READY is high while one is queued.
+static void spi_task(void *arg) {
+  (void)arg;
+  spi_slave_transaction_t t;
+  memset(&t, 0, sizeof(t));
+  build_reply(spi_tx[0], 0, CMD_NOP, ST_OK, NULL, 0);   // idle reply until the first request
+  spi_tx_cur = 0;
+  t.length = FRAME_LEN * 8;
+  t.tx_buffer = spi_tx[spi_tx_cur];
+  t.rx_buffer = spi_rx;
+  spi_slave_queue_trans(SPI2_HOST, &t, portMAX_DELAY);
+  gpio_set_level((gpio_num_t)SPI_READY, 1);   // only after the transaction is queued
+  for (;;) {
+    spi_slave_transaction_t *done = NULL;
+    spi_slave_get_trans_result(SPI2_HOST, &done, portMAX_DELAY);
+    gpio_set_level((gpio_num_t)SPI_READY, 0);
+    // The reply to this request is sent in the next transaction.
+    uint8_t next = 1 - spi_tx_cur;
+    spi_execute(spi_rx, spi_tx[next]);
+    spi_tx_cur = next;
+    t.tx_buffer = spi_tx[spi_tx_cur];
+    t.rx_buffer = spi_rx;
+    spi_slave_queue_trans(SPI2_HOST, &t, portMAX_DELAY);
+    gpio_set_level((gpio_num_t)SPI_READY, 1);   // only after the transaction is queued
+  }
+}
+
+static void spi_start() {
+  spi_bus_config_t bus = {};
+  bus.mosi_io_num = SPI_MOSI;
+  bus.miso_io_num = SPI_MISO;
+  bus.sclk_io_num = SPI_SCLK;
+  bus.quadwp_io_num = -1;
+  bus.quadhd_io_num = -1;
+  bus.max_transfer_sz = FRAME_LEN;
+
+  spi_slave_interface_config_t slv = {};
+  slv.spics_io_num = SPI_CS;
+  slv.flags = 0;
+  slv.queue_size = 2;
+  slv.mode = 0;
+
+  gpio_config_t ready = {};
+  ready.pin_bit_mask = 1ULL << SPI_READY;
+  ready.mode = GPIO_MODE_OUTPUT;
+  gpio_config(&ready);
+  gpio_set_level((gpio_num_t)SPI_READY, 0);
+
+  if (spi_slave_initialize(SPI2_HOST, &bus, &slv, SPI_DMA_CH_AUTO) != ESP_OK) {
+    Serial.println("usbdev: SPI slave init failed, bridge link disabled");
+    return;
+  }
+  xTaskCreatePinnedToCore(spi_task, "spi_slave", 4096, NULL, 5, NULL, 1);
+}
+
 void setup() {
   Serial.begin(115200);          // console on UART0 (GPIO43/44)
   Serial1.begin(CTRL_BAUD, SERIAL_8N1, CTRL_RX, CTRL_TX);
@@ -246,7 +449,8 @@ void setup() {
   Mouse.begin();
   USB.begin();                   // starts TinyUSB with the interfaces enabled above
 
-  Serial.println("usbdev: composite HID kbd + mouse + MSC up; control on UART1, image in PSRAM");
+  spi_start();
+  Serial.println("usbdev: composite HID kbd + mouse + MSC up; control on UART1, SPI slave, image in PSRAM");
 }
 
 void loop() {

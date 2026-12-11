@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1720" height="1000" viewBox="0 0 1720 1000" font-family="Helvetica, Arial, sans-serif">
+<rect width="1720" height="1000" fill="#fafafa"/>
+<text x="30" y="36" font-size="20" text-anchor="start" fill="#222" font-weight="bold">Test rig: PC -> ESP32-C3 bridge -> SPI -> ESP32-S3 device -> Raspberry Pi Zero W</text>
+<text x="30" y="58" font-size="12" text-anchor="start" fill="#555">Block-level schematic. Net names match the firmware (bridge/bridge.ino, usbdev/usbdev.ino). Not an EDA netlist.</text>
+<rect x="40" y="90" width="230" height="84" rx="6" fill="#ffffff" stroke="#333" stroke-width="2"/>
+<text x="52" y="112" font-size="15" text-anchor="start" fill="#222" font-weight="bold">PC</text>
+<text x="52" y="132" font-size="12" text-anchor="start" fill="#444">Python or Perl script</text>
+<text x="52" y="149" font-size="12" text-anchor="start" fill="#444">CDC serial /dev/ttyACM*</text>
+<polyline points="270,132 400,132" fill="none" stroke="#333" stroke-width="2"/>
+<text x="276" y="126" font-size="11" text-anchor="start" fill="#333">USB-C (CDC)</text>
+<rect x="400" y="90" width="330" height="300" rx="6" fill="#ffffff" stroke="#333" stroke-width="2"/>
+<text x="412" y="112" font-size="15" text-anchor="start" fill="#222" font-weight="bold">ESP32-C3 bridge (bridge1)</text>
+<text x="412" y="132" font-size="12" text-anchor="start" fill="#444">CDC over USB-C to the PC</text>
+<text x="412" y="149" font-size="12" text-anchor="start" fill="#444">SPI master to the S3</text>
+<rect x="1010" y="90" width="300" height="300" rx="6" fill="#ffffff" stroke="#333" stroke-width="2"/>
+<text x="1022" y="112" font-size="15" text-anchor="start" fill="#222" font-weight="bold">ESP32-S3 device (usbdev1)</text>
+<text x="1022" y="132" font-size="12" text-anchor="start" fill="#444">SPI slave from the C3</text>
+<polyline points="730,160 1010,160" fill="none" stroke="#1565c0" stroke-width="2"/>
+<text x="720" y="155" font-size="11" text-anchor="end" fill="#222">GPIO3 SCK (out)</text>
+<text x="1020" y="155" font-size="11" text-anchor="start" fill="#222">GPIO12 SCLK</text>
+<polyline points="730,190 1010,190" fill="none" stroke="#1565c0" stroke-width="2"/>
+<text x="720" y="185" font-size="11" text-anchor="end" fill="#222">GPIO6 MOSI (out)</text>
+<text x="1020" y="185" font-size="11" text-anchor="start" fill="#222">GPIO11 MOSI</text>
+<polyline points="730,220 1010,220" fill="none" stroke="#1565c0" stroke-width="2"/>
+<text x="720" y="215" font-size="11" text-anchor="end" fill="#222">GPIO5 MISO (in)</text>
+<text x="1020" y="215" font-size="11" text-anchor="start" fill="#222">GPIO13 MISO</text>
+<polyline points="730,250 1010,250" fill="none" stroke="#1565c0" stroke-width="2"/>
+<text x="720" y="245" font-size="11" text-anchor="end" fill="#222">GPIO0 CS (out)</text>
+<text x="1020" y="245" font-size="11" text-anchor="start" fill="#222">GPIO10 CS</text>
+<text x="870.0" y="146" font-size="11" text-anchor="middle" fill="#555">SPI, 32-byte frames</text>
+<polyline points="1010,280 730,280" fill="none" stroke="#6a1b9a" stroke-width="2"/>
+<text x="720" y="275" font-size="11" text-anchor="end" fill="#6a1b9a">GPIO7 READY (in)</text>
+<text x="1020" y="275" font-size="11" text-anchor="start" fill="#6a1b9a">GPIO9 READY (out)</text>
+<text x="720" y="326" font-size="11" text-anchor="end" fill="#c62828">GPIO4 POWER_GATE (out)</text>
+<rect x="1420" y="90" width="260" height="280" rx="6" fill="#ffffff" stroke="#333" stroke-width="2"/>
+<text x="1432" y="112" font-size="15" text-anchor="start" fill="#222" font-weight="bold">Raspberry Pi Zero W (target)</text>
+<polyline points="1310,300 1420,300" fill="none" stroke="#2e7d32" stroke-width="2"/>
+<polyline points="1310,320 1420,320" fill="none" stroke="#2e7d32" stroke-width="2"/>
+<rect x="1360" y="293" width="40" height="14" fill="#fff" stroke="#2e7d32" stroke-width="2"/>
+<text x="1380" y="289" font-size="11" text-anchor="middle" fill="#2e7d32">100</text>
+<rect x="1360" y="313" width="40" height="14" fill="#fff" stroke="#2e7d32" stroke-width="2"/>
+<text x="1380" y="309" font-size="11" text-anchor="middle" fill="#2e7d32">100</text>
+<text x="1300" y="296" font-size="11" text-anchor="end" fill="#2e7d32">GPIO8 SDA</text>
+<text x="1300" y="316" font-size="11" text-anchor="end" fill="#2e7d32">GPIO14 SCL</text>
+<text x="1432" y="296" font-size="11" text-anchor="start" fill="#2e7d32">GPIO18 SDA (BSC slave)</text>
+<text x="1432" y="316" font-size="11" text-anchor="start" fill="#2e7d32">GPIO19 SCL (BSC slave)</text>
+<polyline points="1320,300 1320,272" fill="none" stroke="#2e7d32" stroke-width="2"/>
+<rect x="1313" y="266" width="14" height="40" fill="#fff" stroke="#2e7d32" stroke-width="2"/>
+<text x="1331" y="290" font-size="11" text-anchor="start" fill="#2e7d32">4.7k</text>
+<text x="1320" y="264" font-size="12" text-anchor="middle" fill="#2e7d32" font-weight="bold">+3V3</text>
+<polyline points="1340,320 1340,348" fill="none" stroke="#2e7d32" stroke-width="2"/>
+<rect x="1333" y="314" width="14" height="40" fill="#fff" stroke="#2e7d32" stroke-width="2"/>
+<text x="1351" y="338" font-size="11" text-anchor="start" fill="#2e7d32">4.7k</text>
+<text x="1340" y="362" font-size="12" text-anchor="middle" fill="#2e7d32" font-weight="bold">+3V3</text>
+<polyline points="1310,240 1420,240" fill="none" stroke="#6a1b9a" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="1316" y="233" font-size="11" text-anchor="start" fill="#6a1b9a">USB-C data</text>
+<text x="1432" y="255" font-size="11" text-anchor="start" fill="#6a1b9a">OTG port (USB data)</text>
+<text x="1432" y="270" font-size="10" text-anchor="start" fill="#6a1b9a">VBUS not connected</text>
+<polyline points="1416,200 1420,200" fill="none" stroke="#c62828" stroke-width="3"/>
+<text x="1432" y="214" font-size="12" text-anchor="start" fill="#c62828" font-weight="bold">+5V_PI</text>
+<text x="1500" y="214" font-size="11" text-anchor="start" fill="#222">5V IN (pin 2/4)</text>
+<text x="1432" y="186" font-size="11" text-anchor="start" fill="#222">GND (pin 6)</text>
+<polyline points="1620,180 1620,188" fill="none" stroke="#000" stroke-width="2"/>
+<polyline points="1608,188 1632,188" fill="none" stroke="#000" stroke-width="2"/>
+<polyline points="1612,192 1628,192" fill="none" stroke="#000" stroke-width="2"/>
+<polyline points="1616,196 1624,196" fill="none" stroke="#000" stroke-width="2"/>
+<text x="1636" y="186" font-size="12" text-anchor="start" fill="#000" font-weight="bold">GND</text>
+<rect x="40" y="420" width="230" height="84" rx="6" fill="#ffffff" stroke="#333" stroke-width="2"/>
+<text x="52" y="442" font-size="15" text-anchor="start" fill="#222" font-weight="bold">Supply A (always on)</text>
+<text x="52" y="462" font-size="12" text-anchor="start" fill="#444">5V for the C3 and S3</text>
+<text x="52" y="479" font-size="12" text-anchor="start" fill="#444">own supply, not the Pi's</text>
+<text x="276" y="468" font-size="12" text-anchor="start" fill="#c62828" font-weight="bold">+5V_A</text>
+<polyline points="270,462 280,462" fill="none" stroke="#c62828" stroke-width="3"/>
+<rect x="40" y="560" width="230" height="84" rx="6" fill="#ffffff" stroke="#333" stroke-width="2"/>
+<text x="52" y="582" font-size="15" text-anchor="start" fill="#222" font-weight="bold">Supply B (switched)</text>
+<text x="52" y="602" font-size="12" text-anchor="start" fill="#444">5V for the Pi only</text>
+<text x="52" y="619" font-size="12" text-anchor="start" fill="#444">cut by Q1</text>
+<text x="276" y="608" font-size="12" text-anchor="start" fill="#c62828" font-weight="bold">+5V_B</text>
+<polyline points="270,602 280,602" fill="none" stroke="#c62828" stroke-width="3"/>
+<polyline points="520,390 520,440" fill="none" stroke="#c62828" stroke-width="3"/>
+<text x="526" y="440" font-size="12" text-anchor="start" fill="#c62828" font-weight="bold">+5V_A</text>
+<polyline points="1160,390 1160,440" fill="none" stroke="#c62828" stroke-width="3"/>
+<text x="1166" y="440" font-size="12" text-anchor="start" fill="#c62828" font-weight="bold">+5V_A</text>
+<rect x="740" y="520" width="110" height="56" rx="4" fill="#fff8e1" stroke="#333" stroke-width="2"/>
+<text x="795" y="542" font-size="13" text-anchor="middle" fill="#222" font-weight="bold">Q1  P-FET</text>
+<text x="795" y="560" font-size="11" text-anchor="middle" fill="#444">AO3401A</text>
+<polyline points="720,548 740,548" fill="none" stroke="#c62828" stroke-width="3"/>
+<text x="716" y="544" font-size="12" text-anchor="end" fill="#c62828" font-weight="bold">+5V_B</text>
+<text x="734" y="564" font-size="10" text-anchor="end" fill="#222">S</text>
+<polyline points="850,548 880,548" fill="none" stroke="#c62828" stroke-width="3"/>
+<text x="886" y="544" font-size="12" text-anchor="start" fill="#c62828" font-weight="bold">+5V_PI</text>
+<text x="844" y="564" font-size="10" text-anchor="end" fill="#222">D</text>
+<polyline points="795,576 795,660" fill="none" stroke="#333" stroke-width="2"/>
+<text x="800" y="592" font-size="10" text-anchor="start" fill="#222">G</text>
+<polyline points="795,620 700,620 700,548 720,548" fill="none" stroke="#333" stroke-width="2"/>
+<rect x="710" y="613" width="40" height="14" fill="#fff" stroke="#333" stroke-width="2"/>
+<text x="730" y="609" font-size="11" text-anchor="middle" fill="#333">R1 10k</text>
+<circle cx="795" cy="620" r="4" fill="#222"/>
+<rect x="740" y="660" width="110" height="56" rx="4" fill="#e8f5e9" stroke="#333" stroke-width="2"/>
+<text x="795" y="682" font-size="13" text-anchor="middle" fill="#222" font-weight="bold">Q2  N-FET</text>
+<text x="795" y="700" font-size="11" text-anchor="middle" fill="#444">2N7002 (60 V)</text>
+<polyline points="795,716 795,790" fill="none" stroke="#000" stroke-width="2"/>
+<text x="800" y="732" font-size="10" text-anchor="start" fill="#222">S</text>
+<polyline points="720,688 740,688" fill="none" stroke="#c62828" stroke-width="2"/>
+<text x="734" y="692" font-size="10" text-anchor="end" fill="#222">G</text>
+<text x="800" y="654" font-size="10" text-anchor="start" fill="#222">D</text>
+<polyline points="730,332 640,332 640,688 720,688" fill="none" stroke="#c62828" stroke-width="2"/>
+<rect x="633" y="460" width="14" height="40" fill="#fff" stroke="#c62828" stroke-width="2"/>
+<text x="651" y="484" font-size="11" text-anchor="start" fill="#c62828">R2 100</text>
+<polyline points="720,688 720,688 720,760" fill="none" stroke="#333" stroke-width="2"/>
+<rect x="713" y="762" width="14" height="40" fill="#fff" stroke="#333" stroke-width="2"/>
+<text x="731" y="786" font-size="11" text-anchor="start" fill="#333">R3 10k</text>
+<polyline points="720,802 720,830" fill="none" stroke="#000" stroke-width="2"/>
+<polyline points="795,660 795,660" fill="none" stroke="#333" stroke-width="2"/>
+<circle cx="795" cy="660" r="4" fill="#222"/>
+<polyline points="60,830 1680,830" fill="none" stroke="#000" stroke-width="3"/>
+<text x="60" y="850" font-size="11" text-anchor="start" fill="#000">GND (common to all boards and both supplies)</text>
+<polyline points="420,390 420,830" fill="none" stroke="#000" stroke-width="2"/>
+<polyline points="1040,390 1040,830" fill="none" stroke="#000" stroke-width="2"/>
+<polyline points="795,716 795,830" fill="none" stroke="#000" stroke-width="2"/>
+<text x="262" y="500" font-size="12" text-anchor="end" fill="#000" font-weight="bold">GND</text>
+<text x="262" y="640" font-size="12" text-anchor="end" fill="#000" font-weight="bold">GND</text>
+<text x="60" y="880" font-size="12" text-anchor="start" fill="#333" font-weight="bold">Notes</text>
+<text x="60" y="897" font-size="12" text-anchor="start" fill="#333">1. Supply A and supply B share one GND. SPI, I2C and the control lines need a common reference.</text>
+<text x="60" y="914" font-size="12" text-anchor="start" fill="#333">2. Pi off by default: R3 holds Q2's gate low, so Q1 is off. GPIO4 high (power on) turns Q2 on, which turns Q1 on.</text>
+<text x="60" y="931" font-size="12" text-anchor="start" fill="#333">3. Q1 is a high-side P-FET (AO3401A). Q2 is an N-FET that level-shifts the 3.3 V GPIO to the 5 V gate drive.</text>
+<text x="60" y="948" font-size="12" text-anchor="start" fill="#333">4. Pi I2C pins are 3.3 V. 100 ohm in series, 4.7k pull-ups to +3V3 on the S3 side. Unverified on the board.</text>
+<text x="60" y="965" font-size="12" text-anchor="start" fill="#333">5. The USB-C cable between the S3 and the Pi carries data only. Check the S3 board's VBUS path before connecting.</text>
+<text x="60" y="982" font-size="12" text-anchor="start" fill="#333">6. Pin numbers are first choices (see the firmware headers). The I2C master is not yet in the firmware.</text>
+<text x="60" y="999" font-size="12" text-anchor="start" fill="#333">7. Decoupling (10 uF + 100 nF) on each supply and each board, not drawn.</text>
+</svg>

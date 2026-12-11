@@ -6,10 +6,15 @@
 # "python3 deploy.py list" before relying on it.
 #   mac  = MAC as esptool prints it ("python3 deploy.py identify <port>")
 #   chip = esp32s3 (selects the arduino-cli FQBN and esptool --chip)
-#   role = DEVICE (the usbdev sketch)
+#   role = DEVICE (the usbdev sketch, esp32s3) or BRIDGE (the bridge sketch, esp32c3)
 #   port = optional; used when the board has no mac, or when its USB serial is not its MAC
 #
 [boards.usbdev1]
 mac  = "9C:13:9E:F0:50:78"
 chip = "esp32s3"
 role = "DEVICE"
+
+[boards.bridge1]
+mac  = "EC:DA:3B:BF:71:5C"
+chip = "esp32c3"
+role = "BRIDGE"

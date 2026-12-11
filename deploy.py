@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BOARDS_FILE = os.path.join(HERE, "boards.toml")
 DIST = os.path.join(HERE, "dist")
 BUILD_CACHE = os.path.join(HERE, ".build")
-ROLES = ("DEVICE",)      # one firmware for now; add roles here and in SKETCHES
+ROLES = ("DEVICE", "BRIDGE")   # add roles here and in each chip's "sketches"
 FLASH_BAUD = 460800
 MONITOR_BAUD = 115200    # the firmware's serial console
 
@@ -63,6 +63,21 @@ CHIPS = {
         # build.extra_flags replaces, so it is set here too.
         "board_options": ("PartitionScheme=custom", "PSRAM=enabled"),   # usbdev/partitions.csv; 2 MB QSPI PSRAM
         "sketches": {"DEVICE": "usbdev"},
+        "layout": (
+            ("0x0", "{sketch}.ino.bootloader.bin"),
+            ("0x8000", "{sketch}.ino.partitions.bin"),
+            ("0x10000", "{sketch}.ino.bin"),
+        ),
+    },
+    "esp32c3": {
+        # The bridge: CDC serial to the PC over the USB-Serial/JTAG port, SPI master to the device.
+        # No PSRAM on this chip, and no OTG port in use: the USB-C port is the PC link.
+        "fqbn": "esp32:esp32:esp32c3",
+        "esptool": "esp32/tools/esptool_py/*/esptool",
+        "esptool_chip": "esp32c3",
+        "flags": "-DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1",
+        "board_options": ("PartitionScheme=default",),
+        "sketches": {"BRIDGE": "bridge"},
         "layout": (
             ("0x0", "{sketch}.ino.bootloader.bin"),
             ("0x8000", "{sketch}.ino.partitions.bin"),
@@ -98,6 +113,9 @@ def load_boards():
             die(f"boards.toml: [boards.{name}] role must be one of {', '.join(ROLES)}")
         if chip not in CHIPS:
             die(f"boards.toml: [boards.{name}] chip must be one of {', '.join(CHIPS)}")
+        if role not in CHIPS[chip]["sketches"]:
+            have = ", ".join(CHIPS[chip]["sketches"])
+            die(f"boards.toml: [boards.{name}] role {role} has no sketch for {chip} (roles for {chip}: {have})")
         mac = b.get("mac", "")
         if mac and not norm_mac(mac):
             die(f"boards.toml: [boards.{name}] mac '{mac}' is not a MAC address")
@@ -288,9 +306,8 @@ def sketch_name(board):
 
 
 def out_name(board):
-    """Output folder name: the sketch name, with the role appended for every role but the first."""
-    name = sketch_name(board)
-    return name if board["role"] == ROLES[0] else f"{name}-{board['role'].lower()}"
+    """Output folder name: the sketch name (each role has its own sketch)."""
+    return sketch_name(board)
 
 
 def out_dir(board):

@@ -1,0 +1,415 @@
+// bridge: ESP32-C3 PC-to-device bridge (Arduino).
+//
+// The PC talks to this board over its USB-C port: CDC serial (the USB-Serial/JTAG peripheral,
+// /dev/ttyACM*). This board is the SPI master to the device S3 (usbdev), and it switches the
+// power of the Raspberry Pi through a MOSFET.
+//
+// Command set (text, one command per line; replies end with a newline):
+//   ping                       -> ok pong bridge            (this board only)
+//   ping device                -> ok pong device            (round trip over SPI)
+//   info                       -> ok bridge spi <hz> ready <0|1>
+//   text <string>              types the string on the Pi's keyboard
+//   key down|up|tap <usage>    HID keyboard usage, e.g. "key tap 0x04" (a)
+//   move <dx> <dy>             relative mouse move
+//   click l|r|m                mouse click
+//   button down|up|click l|r|m mouse button, separately from click
+//   wheel <n>                  mouse wheel, -127..127
+//   power on|off               Pi power through the MOSFET on POWER_GATE
+//   power                      -> ok power on|off
+//
+// Replies: "ok ..." or "err <reason>".
+//
+// SPI link (frames, layout in usbdev/usbdev.ino): 32 bytes, full duplex. The reply to a frame
+// comes in the next frame, so every command is one frame plus one NOP frame to collect the reply.
+// Before each frame the bridge waits for READY from the device.
+//
+// Pins are a first choice; confirm them against the board.
+
+#include <SPI.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// SPI master to the device
+static const int SPI_SCK = 3;
+static const int SPI_MOSI = 6;
+static const int SPI_MISO = 5;
+static const int SPI_CS = 0;
+static const int DEVICE_READY = 7;     // input: high when the device accepts a frame
+static const uint32_t SPI_HZ = 4000000;
+static const uint32_t READY_TIMEOUT_MS = 100;
+static const int FRAME_TRIES = 3;
+
+// Power for the Pi: N-channel MOSFET on this GPIO, high = Pi on (see the schematic)
+static const int POWER_GATE = 4;
+
+static const uint8_t FRAME_LEN = 32;
+static const uint8_t FRAME_PAYLOAD_MAX = 27;
+static const uint8_t REQ_MAGIC = 0xB1;
+static const uint8_t REP_MAGIC = 0xB2;
+
+enum : uint8_t {
+  CMD_NOP = 0x00,
+  CMD_PING = 0x01,
+  CMD_KBD_TEXT = 0x10,
+  CMD_KBD_RAW = 0x11,
+  CMD_MOUSE_MOVE = 0x20,
+  CMD_MOUSE_BUTTON = 0x21,
+  CMD_MOUSE_WHEEL = 0x22,
+};
+
+static uint8_t seq = 0;
+static bool pi_on = false;
+static char line[300];
+static size_t line_len = 0;
+
+static void reply(const char *s) {
+  Serial.print(s);
+  Serial.print('\n');
+}
+
+static uint8_t frame_sum(const uint8_t *f) {
+  uint8_t s = 0;
+  for (int i = 0; i < FRAME_LEN - 1; i++) {
+    s += f[i];
+  }
+  return s;
+}
+
+static bool device_ready() {
+  uint32_t t0 = millis();
+  while (digitalRead(DEVICE_READY) == LOW) {
+    if (millis() - t0 > READY_TIMEOUT_MS) {
+      return false;
+    }
+  }
+  // READY goes high a few microseconds before the device queues its next transaction.
+  // Give it that long before the frame starts.
+  delayMicroseconds(100);
+  return true;
+}
+
+// One full-duplex SPI transaction of a whole frame. Returns false if the device was not ready.
+static bool spi_frame(const uint8_t *tx, uint8_t *rx) {
+  if (!device_ready()) {
+    return false;
+  }
+  SPI.beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0));
+  digitalWrite(SPI_CS, LOW);
+  SPI.transferBytes(tx, rx, FRAME_LEN);
+  digitalWrite(SPI_CS, HIGH);
+  SPI.endTransaction();
+  // The device lowers READY once its task has taken the frame. Wait for that (it may be
+  // too quick to see), so the next frame never starts before the device has queued its reply.
+  uint32_t t0 = micros();
+  while (digitalRead(DEVICE_READY) == HIGH && micros() - t0 < 2000) {
+  }
+  return true;
+}
+
+// Sends one command and returns the device's reply in rep. The reply is collected in the next
+// frame, so this sends the command, then a NOP frame. The device's status is in rep[4].
+static bool spi_command(uint8_t cmd, const uint8_t *payload, uint8_t len, uint8_t *rep) {
+  if (len > FRAME_PAYLOAD_MAX) {
+    return false;
+  }
+  uint8_t req[FRAME_LEN], junk[FRAME_LEN], nop[FRAME_LEN];
+  uint8_t my_seq = ++seq;
+  memset(req, 0, FRAME_LEN);
+  req[0] = REQ_MAGIC;
+  req[1] = my_seq;
+  req[2] = cmd;
+  req[3] = len;
+  if (len) {
+    memcpy(req + 4, payload, len);
+  }
+  req[FRAME_LEN - 1] = frame_sum(req);
+  if (!spi_frame(req, junk)) {
+    return false;
+  }
+  for (int tries = 0; tries < FRAME_TRIES; tries++) {
+    memset(nop, 0, FRAME_LEN);
+    nop[0] = REQ_MAGIC;
+    nop[1] = ++seq;
+    nop[2] = CMD_NOP;
+    nop[FRAME_LEN - 1] = frame_sum(nop);
+    if (!spi_frame(nop, rep)) {
+      continue;
+    }
+    if (rep[0] == REP_MAGIC && rep[1] == my_seq && rep[2] == cmd && frame_sum(rep) == rep[FRAME_LEN - 1]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool parse_u8(const char *s, uint8_t *out) {
+  char *end = NULL;
+  unsigned long v = strtoul(s, &end, 0);
+  if (end == s || v > 255) {
+    return false;
+  }
+  *out = (uint8_t)v;
+  return true;
+}
+
+// Sends a command with a payload and reports the device's status.
+static void send_and_report(uint8_t cmd, const uint8_t *payload, uint8_t len, const char *ok_text) {
+  uint8_t rep[FRAME_LEN];
+  if (!spi_command(cmd, payload, len, rep)) {
+    reply("err no reply from device (SPI)");
+    return;
+  }
+  if (rep[4] != 0) {
+    char out[48];
+    snprintf(out, sizeof(out), "err device status %u", rep[4]);
+    reply(out);
+    return;
+  }
+  reply(ok_text);
+}
+
+static void cmd_text(const char *s) {
+  size_t n = strlen(s);
+  if (n == 0) {
+    reply("err usage: text <string>");
+    return;
+  }
+  for (size_t off = 0; off < n; off += FRAME_PAYLOAD_MAX) {
+    size_t chunk = n - off < FRAME_PAYLOAD_MAX ? n - off : FRAME_PAYLOAD_MAX;
+    uint8_t rep[FRAME_LEN];
+    if (!spi_command(CMD_KBD_TEXT, (const uint8_t *)s + off, (uint8_t)chunk, rep) || rep[4] != 0) {
+      reply("err text failed (SPI)");
+      return;
+    }
+  }
+  reply("ok");
+}
+
+static void cmd_key(const char *rest) {
+  char action[8] = {0};
+  const char *p = rest;
+  size_t i = 0;
+  while (*p && *p != ' ' && i < sizeof(action) - 1) {
+    action[i++] = *p++;
+  }
+  while (*p == ' ') p++;
+  uint8_t usage;
+  if (!parse_u8(p, &usage)) {
+    reply("err usage: key down|up|tap <usage>");
+    return;
+  }
+  uint8_t a;
+  if (strcmp(action, "down") == 0) a = 0;
+  else if (strcmp(action, "up") == 0) a = 1;
+  else if (strcmp(action, "tap") == 0) a = 2;
+  else {
+    reply("err usage: key down|up|tap <usage>");
+    return;
+  }
+  uint8_t payload[2] = {a, usage};
+  send_and_report(CMD_KBD_RAW, payload, 2, "ok");
+}
+
+static bool parse_button(char c, uint8_t *mask) {
+  switch (c) {
+    case 'l': *mask = 1; return true;
+    case 'r': *mask = 2; return true;
+    case 'm': *mask = 4; return true;
+    default: return false;
+  }
+}
+
+static void cmd_move(const char *rest) {
+  long dx = 0, dy = 0;
+  if (sscanf(rest, "%ld %ld", &dx, &dy) != 2 || dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767) {
+    reply("err usage: move <dx> <dy>");
+    return;
+  }
+  uint8_t payload[4] = {(uint8_t)(dx & 0xFF), (uint8_t)((dx >> 8) & 0xFF),
+                        (uint8_t)(dy & 0xFF), (uint8_t)((dy >> 8) & 0xFF)};
+  send_and_report(CMD_MOUSE_MOVE, payload, 4, "ok");
+}
+
+static void cmd_button(uint8_t action, const char *rest) {
+  uint8_t mask = 0;
+  if (!parse_button(rest[0], &mask)) {
+    reply("err usage: button down|up|click l|r|m");
+    return;
+  }
+  uint8_t payload[2] = {action, mask};
+  send_and_report(CMD_MOUSE_BUTTON, payload, 2, "ok");
+}
+
+static void cmd_power(const char *rest) {
+  if (strcmp(rest, "on") == 0) {
+    digitalWrite(POWER_GATE, HIGH);
+    pi_on = true;
+  } else if (strcmp(rest, "off") == 0) {
+    digitalWrite(POWER_GATE, LOW);
+    pi_on = false;
+  } else if (strcmp(rest, "") == 0) {
+    // status only
+  } else {
+    reply("err usage: power on|off");
+    return;
+  }
+  reply(pi_on ? "ok power on" : "ok power off");
+}
+
+// Diagnostic: sends the given bytes as one frame (padded with zeros to 32), then a NOP frame,
+// and prints the 32 bytes that came back for each. Shows whether the device answers, and what.
+static void cmd_frame(const char *hex) {
+  uint8_t tx[FRAME_LEN] = {0};
+  size_t n = 0;
+  size_t hl = strlen(hex);
+  if (hl == 0 || hl % 2 != 0 || hl / 2 > FRAME_LEN) {
+    reply("err usage: frame <hex, up to 32 bytes>");
+    return;
+  }
+  for (size_t i = 0; i < hl; i += 2) {
+    int hi = -1, lo = -1;
+    char a = hex[i], b = hex[i + 1];
+    hi = (a >= '0' && a <= '9') ? a - '0' : (a >= 'a' && a <= 'f') ? a - 'a' + 10 : (a >= 'A' && a <= 'F') ? a - 'A' + 10 : -1;
+    lo = (b >= '0' && b <= '9') ? b - '0' : (b >= 'a' && b <= 'f') ? b - 'a' + 10 : (b >= 'A' && b <= 'F') ? b - 'A' + 10 : -1;
+    if (hi < 0 || lo < 0) {
+      reply("err frame: not hex");
+      return;
+    }
+    tx[n++] = (uint8_t)(hi << 4 | lo);
+  }
+  char out[160];
+  uint8_t rx[FRAME_LEN];
+  for (int k = 0; k < 2; k++) {
+    uint8_t *f = (k == 0) ? tx : nullptr;
+    uint8_t nop[FRAME_LEN] = {0};
+    if (k == 1) {
+      nop[0] = REQ_MAGIC;
+      nop[1] = ++seq;
+      nop[2] = CMD_NOP;
+      nop[FRAME_LEN - 1] = frame_sum(nop);
+      f = nop;
+    }
+    if (!spi_frame(f, rx)) {
+      snprintf(out, sizeof(out), "%s: READY timeout", k == 0 ? "sent" : "nop");
+      reply(out);
+      return;
+    }
+    char line_out[3 * FRAME_LEN + 24];
+    size_t p = 0;
+    p += snprintf(line_out + p, sizeof(line_out) - p, "%s rx:", k == 0 ? "sent" : "nop");
+    for (int i = 0; i < FRAME_LEN; i++) {
+      p += snprintf(line_out + p, sizeof(line_out) - p, " %02x", rx[i]);
+    }
+    reply(line_out);
+  }
+}
+
+static void handle(char *cmd) {
+  if (strcmp(cmd, "ping") == 0) {
+    reply("ok pong bridge");
+    return;
+  }
+  if (strcmp(cmd, "ping device") == 0) {
+    send_and_report(CMD_PING, NULL, 0, "ok pong device");
+    return;
+  }
+  if (strcmp(cmd, "info") == 0) {
+    char out[80];
+    snprintf(out, sizeof(out), "ok bridge spi %lu ready %d power %s", (unsigned long)SPI_HZ,
+             digitalRead(DEVICE_READY), pi_on ? "on" : "off");
+    reply(out);
+    return;
+  }
+  if (strncmp(cmd, "frame ", 6) == 0) {
+    cmd_frame(cmd + 6);
+    return;
+  }
+  if (strncmp(cmd, "text ", 5) == 0) {
+    cmd_text(cmd + 5);
+    return;
+  }
+  if (strncmp(cmd, "key ", 4) == 0) {
+    cmd_key(cmd + 4);
+    return;
+  }
+  if (strncmp(cmd, "move ", 5) == 0) {
+    cmd_move(cmd + 5);
+    return;
+  }
+  if (strncmp(cmd, "click ", 6) == 0) {
+    uint8_t mask = 0;
+    if (!parse_button(cmd[6], &mask)) {
+      reply("err usage: click l|r|m");
+      return;
+    }
+    uint8_t payload[2] = {2, mask};
+    send_and_report(CMD_MOUSE_BUTTON, payload, 2, "ok");
+    return;
+  }
+  if (strncmp(cmd, "button ", 7) == 0) {
+    const char *rest = cmd + 7;
+    uint8_t action;
+    if (strncmp(rest, "down ", 5) == 0) action = 0;
+    else if (strncmp(rest, "up ", 3) == 0) action = 1;
+    else if (strncmp(rest, "click ", 6) == 0) action = 2;
+    else {
+      reply("err usage: button down|up|click l|r|m");
+      return;
+    }
+    rest += (action == 0) ? 5 : (action == 1 ? 3 : 6);
+    cmd_button(action, rest);
+    return;
+  }
+  if (strncmp(cmd, "wheel ", 6) == 0) {
+    long n = strtol(cmd + 6, NULL, 0);
+    if (n < -127 || n > 127) {
+      reply("err usage: wheel -127..127");
+      return;
+    }
+    uint8_t payload[1] = {(uint8_t)(int8_t)n};
+    send_and_report(CMD_MOUSE_WHEEL, payload, 1, "ok");
+    return;
+  }
+  if (strncmp(cmd, "power", 5) == 0 && (cmd[5] == '\0' || cmd[5] == ' ')) {
+    cmd_power(cmd[5] == ' ' ? cmd + 6 : "");
+    return;
+  }
+  reply("err unknown command");
+}
+
+static void poll_host() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r') {
+      continue;
+    }
+    if (c == '\n') {
+      line[line_len] = '\0';
+      if (line_len > 0) {
+        handle(line);
+      }
+      line_len = 0;
+    } else if (line_len < sizeof(line) - 1) {
+      line[line_len++] = c;
+    } else {
+      line_len = 0;
+      reply("err line too long");
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);                // CDC over USB-C: the baud rate is not used
+  pinMode(SPI_CS, OUTPUT);
+  digitalWrite(SPI_CS, HIGH);
+  pinMode(DEVICE_READY, INPUT);
+  pinMode(POWER_GATE, OUTPUT);
+  digitalWrite(POWER_GATE, LOW);       // Pi off until asked
+  SPI.begin(SPI_SCK, SPI_MISO, SPI_MOSI, -1);   // CS is driven by hand, around each frame
+  Serial.println("bridge: up, Pi off");
+}
+
+void loop() {
+  poll_host();
+}
