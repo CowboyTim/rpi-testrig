@@ -11,7 +11,10 @@ in boards.toml uses its configured port. Opening the serial port can reset the b
   python3 deploy.py identify /dev/ttyACM2        chip + MAC of a new board (boards.toml entry)
   python3 deploy.py update                       install the arduino core
   python3 deploy.py build   device|all
-  python3 deploy.py flash   device               flash the last build
+  python3 deploy.py flash   device               flash the last build (puts the device in download
+                                                 mode through the bridge when one is connected)
+  python3 deploy.py reset   device [--download]  reset the device through the bridge
+                                                 (--download: into download mode, for flashing)
   python3 deploy.py deploy  device --monitor     build + flash, then serial output
   python3 deploy.py monitor device               serial output, prefixed with the board name
 
@@ -37,6 +40,8 @@ BUILD_CACHE = os.path.join(HERE, ".build")
 ROLES = ("DEVICE", "BRIDGE")   # add roles here and in each chip's "sketches"
 FLASH_BAUD = 460800
 MONITOR_BAUD = 115200    # the firmware's serial console
+UART_BAUD = 115200       # the ROM bootloader over the bridge's UART relay (no baud change: the relay is fixed)
+RELAY_IDLE_MS = 5000     # must match the bridge's RELAY_IDLE_MS
 
 # The arduino cores, by the name arduino-cli uses for them. 'update' installs them.
 # 4.0.0 is the version installed on the build host; pin the same one everywhere.
@@ -189,8 +194,83 @@ def locate(board):
     return board["port"] if board["port"] and os.path.exists(board["port"]) else None
 
 
-def present(picked, strict, port):
-    """The selected boards that are connected now, each with 'found' set to its port."""
+def bridge_board(boards):
+    """The bridge board (role BRIDGE) if it is connected, else None. Its reset lines serve the device S3."""
+    for b in boards.values():
+        if b["role"] == "BRIDGE" and locate(b):
+            return b
+    return None
+
+
+def open_bridge(port):
+    """Opens the bridge's port with DTR high. With DTR low the bridge resets on open, and then stops
+    answering, so it must not be opened the quiet way."""
+    import serial
+    s = serial.Serial()
+    s.port = port
+    s.baudrate = MONITOR_BAUD
+    s.timeout = 0.2
+    s.dtr = True
+    s.rts = False
+    s.open()
+    return s
+
+
+def bridge_command(port, line, timeout=5.0):
+    """Sends one command line to the bridge on its port and returns its 'ok'/'err' reply, or None."""
+    s = open_bridge(port)
+    try:
+        s.reset_input_buffer()
+        s.write((line + "\n").encode())
+        s.flush()
+        end = time.time() + timeout
+        buf = b""
+        while time.time() < end:
+            buf += s.read(4096)
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                text = raw.decode("utf-8", "replace").strip()
+                if text.startswith(("ok", "err")):
+                    return text
+        return None
+    finally:
+        s.close()
+
+
+def bridge_send(port, line):
+    """Sends one command line to the bridge without waiting for a reply."""
+    s = open_bridge(port)
+    try:
+        s.write((line + "\n").encode())
+        s.flush()
+    finally:
+        s.close()
+
+
+def enter_download(boards, board):
+    """Puts the device S3 in download mode through the bridge and waits for its port to come back.
+    Returns the port. The device's image is lost by the reset, so it is uploaded again after flashing."""
+    bridge = bridge_board(boards)
+    if not bridge:
+        die(f"{board['name']} is not in download mode and no bridge is connected to reset it")
+    reply = bridge_command(locate(bridge), "boot device")
+    if not reply or not reply.startswith("ok"):
+        die(f"bridge did not confirm 'boot device' (reply: {reply!r})")
+    print(f"== {board['name']}: bridge says {reply}", flush=True)
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        port = locate(board)
+        if port:
+            time.sleep(1.0)           # let the port finish enumerating
+            return port
+        time.sleep(0.3)
+    die(f"{board['name']} did not come back as a serial port in download mode within 15 s "
+        f"(is its USB-C cable on this PC?)")
+
+
+def present(picked, strict, port, boards):
+    """The selected boards that are connected now, each with 'found' set to its port.
+    A device that is not in download mode still counts when a bridge is connected: flash resets it."""
     if port:
         if len(picked) != 1:
             die("--port works with one board only")
@@ -200,6 +280,9 @@ def present(picked, strict, port):
     for b in picked:
         b["found"] = locate(b)
         if b["found"]:
+            out.append(b)
+        elif b["chip"] == "esp32s3" and bridge_board(boards):
+            print(f"({b['name']} is not in download mode: the bridge will reset it)")
             out.append(b)
         elif strict:
             die(f"{b['name']} ({b['mac'] or b['port'] or '?'}) is not connected: put it in download mode "
@@ -376,7 +459,7 @@ def build_boards(picked, args):
 
 # ---- flash and monitor ------------------------------------------------------
 
-def flash(board, args):
+def flash(board, args, boards):
     chip = CHIPS[board["chip"]]
     src = out_dir(board)
     sketch = sketch_name(board)
@@ -391,16 +474,43 @@ def flash(board, args):
     newest_src = max(os.path.getmtime(p) for p in glob.glob(os.path.join(HERE, sketch, "*.*")))
     if os.path.getmtime(bins[-1][1]) < newest_src:
         print(f"WARNING: {board['name']}: the build is older than the sketch sources")
-    port = board["found"]
+    if getattr(args, "uart", False):
+        # Over the bridge's UART relay: the S3's own USB port is not used, and esptool runs here
+        # against the bridge's port. The device is put in download mode, flashed, then restarted.
+        bridge = bridge_board(boards)
+        if not bridge:
+            die("--uart needs the bridge connected (its USB port is the link)")
+        bport = locate(bridge)
+        # Download mode: asked of the running firmware over SPI ('download device'). Firmware that
+        # predates that command, or a device that is not running, gets the BOOT+RESET prompt instead.
+        reply = bridge_command(bport, "download device")
+        if reply and reply.startswith("ok"):
+            print(f"== {board['name']}: {reply}; waiting for it to restart", flush=True)
+            time.sleep(3)
+        else:
+            input(f"== {board['name']}: no download over SPI ({reply or 'no reply'}). "
+                  "Hold BOOT on the S3, tap RESET, release BOOT; then press Enter ")
+        bridge_send(bport, "uart")
+        time.sleep(0.5)
+        port = bport
+        link = ["--port", port, "--baud", str(UART_BAUD), "--before", "no-reset", "--after", "no-reset"]
+    else:
+        port = board["found"] or enter_download(boards, board)
+        link = ["--port", port, "--baud", str(FLASH_BAUD), "--before", "default-reset", "--after", "hard-reset"]
     print(f"== flash {board['name']} ({board['role']}, {board['chip']}) on {port}"
           f"  built {info.get('built', '?')}  flags: {info.get('flags') or '(none)'}", flush=True)
     rc, out = run_esptool(
         board["chip"],
-        ["--chip", chip["esptool_chip"], "--port", port, "--baud", str(FLASH_BAUD),
-         "--before", "default-reset", "--after", "hard-reset",
-         "write-flash", "-z", "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep"]
+        ["--chip", chip["esptool_chip"]] + link
+        + ["write-flash", "-z", "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep"]
         + [x for addr, path in bins for x in (addr, path)])
     chip_found, mac = parse_esptool(out)
+    if getattr(args, "uart", False):
+        # The relay ends after RELAY_IDLE_MS of silence. Wait for that, then start the firmware.
+        time.sleep(RELAY_IDLE_MS / 1000 + 1)
+        if rc:
+            die(f"flashing {board['name']} over UART failed (esptool exit {rc})")
+        input(f"== {board['name']} flashed: tap RESET on the S3 to start the new firmware; then press Enter ")
     if rc:
         die(f"flashing {board['name']} on {port} failed (esptool exit {rc}); "
             f"is a monitor still open on {port}?")
@@ -411,8 +521,22 @@ def flash(board, args):
 
 def cmd_flash(args, boards):
     picked, strict = select(boards, args.boards)
-    for b in present(picked, strict, args.port):
-        flash(b, args)
+    for b in present(picked, strict, args.port, boards):
+        flash(b, args, boards)
+
+
+def cmd_reset(args, boards):
+    picked, _ = select(boards, args.boards)
+    bridge = bridge_board(boards)
+    if not bridge:
+        die("no bridge is connected: reset the device by hand (RESET, or BOOT+RESET for download mode)")
+    for b in picked:
+        if b["chip"] != "esp32s3":
+            die(f"{b['name']}: reset goes through the bridge's lines to the device S3 only")
+        reply = bridge_command(locate(bridge), "boot device" if args.download else "reset device")
+        print(f"{b['name']}: {reply or 'no reply from the bridge'}")
+        if not reply or not reply.startswith("ok"):
+            sys.exit(1)
 
 
 _say_lock = threading.Lock()
@@ -512,10 +636,10 @@ def cmd_build(args, boards):
 
 def cmd_deploy(args, boards):
     picked, strict = select(boards, args.boards)
-    use = present(picked, strict, args.port)     # fails before building when a named board is not there
+    use = present(picked, strict, args.port, boards)   # fails before building when a named board is not there
     build_boards(use, args)
     for b in use:
-        flash(b, args)
+        flash(b, args, boards)
     if args.monitor:
         cmd_monitor(args, boards)
 
@@ -541,6 +665,9 @@ def main():
     p = sub.add_parser("identify", help="chip and MAC of the board on a port")
     p.add_argument("port")
     sub.add_parser("update", help="install the arduino core and libraries")
+    p = sub.add_parser("reset", help="reset the device through the bridge")
+    p.add_argument("boards", nargs="+", help="board name or the role (DEVICE)")
+    p.add_argument("--download", action="store_true", help="reset into download mode (for flashing)")
     for name, hlp in (("build", "compile"), ("flash", "flash the last build"),
                       ("deploy", "build + flash"), ("monitor", "serial output")):
         p = sub.add_parser(name, help=hlp)
@@ -550,12 +677,16 @@ def main():
             p.add_argument("--flags", action="append",
                            help="extra compiler flags, written as --flags='-DX -UY' (also $EXTRA_FLAGS)")
             p.add_argument("-v", "--verbose", action="store_true", help="verbose arduino-cli compile")
+        if name in ("flash", "deploy"):
+            p.add_argument("--uart", action="store_true",
+                           help="flash over the bridge's UART relay (wired to the device's UART0), not its USB port")
         if name == "deploy":
             p.add_argument("--monitor", action="store_true", help="monitor the boards afterwards")
     args = ap.parse_args()
     boards = load_boards()
     {"list": cmd_list, "identify": cmd_identify, "update": cmd_update, "build": cmd_build,
-     "flash": cmd_flash, "deploy": cmd_deploy, "monitor": cmd_monitor}[args.cmd](args, boards)
+     "flash": cmd_flash, "deploy": cmd_deploy, "monitor": cmd_monitor,
+     "reset": cmd_reset}[args.cmd](args, boards)
 
 
 if __name__ == "__main__":

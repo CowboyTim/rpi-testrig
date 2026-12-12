@@ -20,8 +20,9 @@ reset over its own USB or UART, so the test loop needs no person.
   and forwards to the device S3 over SPI. CDC is plain serial and needs no host driver.
   Speed is about 0.5–1 MB/s, versus about 90 KB/s on a UART at 921600 baud (estimates, not measured).
   The bridge is an ESP32-C3 or an S3, not yet chosen.
-- **Image in PSRAM.** The image lives in PSRAM and is lost on an S3 reset. Flash is not used
-  for the image, so flash wear is not a factor.
+- **Image in PSRAM, kept in flash.** The image is served from PSRAM. Each accepted upload is also saved
+  to a `disk` data partition in flash, and reloaded at boot, so it survives an S3 reset. Flash wear is
+  small: a save erases about 200 sectors, and it is skipped when the flash already holds the image.
 - **Device S3 has its own supply,** not the Pi's, so it stays up while the Pi power-cycles.
 
 ## Why it matters
@@ -75,9 +76,14 @@ The Pi side is currently at BIOS version 19.
    (the MAC without colons). Interfaces: HID keyboard (`hid-generic`, input16), HID mouse
    (input17), mass storage (`usb-storage`, 64 MB "usbdev test disk", write-protected, zeros).
    Not yet verified: the mouse on a Pi host, the control UART, and a FAT32 image in place of zeros.
-2. The test image is uploaded over the control UART into PSRAM (`load <len> <crc32>`), not stored in
-   flash. The S3 has its own power supply, so the image survives Pi power cycles. It is lost on an S3
-   reset, so the tester uploads after any reset. The SD card holds the fixed loader kernel.
+2. The test image is uploaded into PSRAM (`load <len> <crc32>` over the control UART, or IMG_BEGIN
+   over SPI from the bridge) and saved to the `disk` flash partition. The S3 has its own power supply,
+   so the image survives Pi power cycles. It is reloaded from flash after an S3 reset. Verified on the
+   board: after a RESET tap the S3 reports `ok image 790016 crc 60b6b05e` with no re-upload. Host
+   sees `sdb` (test disk) with partition `sdb1` of 525272 sectors. On the host, `sdb1` mounts read-only
+   as FAT32, and `KERNEL.IMG` is byte-identical to `kernel-usb.img` (`cmp` on the host, exit 0). The
+   whole path is verified: upload over SPI, flash save, reload after reset, and the host mount.
+   The SD card holds the fixed loader kernel.
 3. Control UART (UART1, GPIO4/RX, GPIO5/TX) carries a line protocol for the keyboard, mouse and upload.
    Command set is a first proposal in the sketch header. Pins to confirm against the board.
 4. Get the composite device enumerating on a host PC before touching the Pi.

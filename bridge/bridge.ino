@@ -16,10 +16,20 @@
 //   wheel <n>                  mouse wheel, -127..127
 //   power on|off               Pi power through the MOSFET on POWER_GATE
 //   power                      -> ok power on|off
+//   load <len> <crc32 hex>     then exactly <len> raw bytes: the Pi is powered off, the image is
+//                              uploaded to the device over SPI, then the Pi is powered on
+//   image                      -> ok image <len> crc <hex>, or ok image none
+//   reset device               resets the device S3 (EN line); its image is lost
+//   boot device                resets the device into download mode (GPIO0 low), for flashing
+//   download device            over SPI: the device restarts into the ROM download mode (needs the
+//                              device firmware that has cmd 0x40; no buttons, no reset lines)
+//   uart                       relays the PC's bytes to the device's UART0 (ROM bootloader, for
+//                              flashing over UART) and back, at 115200, until both directions have
+//                              been silent for RELAY_IDLE_MS. No reply line: the PC runs esptool.
 //
 // Replies: "ok ..." or "err <reason>".
 //
-// SPI link (frames, layout in usbdev/usbdev.ino): 32 bytes, full duplex. The reply to a frame
+// SPI link (frames, layout in usbdev/usbdev.ino): 256 bytes, full duplex. The reply to a frame
 // comes in the next frame, so every command is one frame plus one NOP frame to collect the reply.
 // Before each frame the bridge waits for READY from the device.
 //
@@ -37,14 +47,32 @@ static const int SPI_MISO = 5;
 static const int SPI_CS = 0;
 static const int DEVICE_READY = 7;     // input: high when the device accepts a frame
 static const uint32_t SPI_HZ = 4000000;
-static const uint32_t READY_TIMEOUT_MS = 100;
+static const uint32_t READY_TIMEOUT_MS = 500;   // the device checks the CRC on IMG_END (tens of ms)
 static const int FRAME_TRIES = 3;
 
 // Power for the Pi: N-channel MOSFET on this GPIO, high = Pi on (see the schematic)
 static const int POWER_GATE = 4;
 
-static const uint8_t FRAME_LEN = 32;
-static const uint8_t FRAME_PAYLOAD_MAX = 27;
+// Reset and boot-mode lines to the device S3: EN (reset) and GPIO0 (strapping). Open-drain: a
+// high level releases the line, so the S3 board's own pull-ups hold it high, and the bridge only
+// pulls it low while it resets the device.
+static const int S3_EN = 1;
+static const int S3_BOOT = 10;
+
+// UART to the device S3's UART0 (GPIO43 TX, GPIO44 RX on the S3): the ROM bootloader's flashing
+// path. UART1 of this board, on pins that are free when the USB port is the console.
+static const int S3_UART_RX = 20;     // wired to the S3's GPIO43 (its TX)
+static const int S3_UART_TX = 21;     // wired to the S3's GPIO44 (its RX)
+static const uint32_t S3_UART_BAUD = 115200;
+static const uint32_t RELAY_IDLE_MS = 5000;   // the relay ends after this much silence from the PC
+HardwareSerial S3Uart(1);
+static const uint32_t POWER_SETTLE_MS = 1000;     // Pi off time before an image load
+static const uint32_t IMG_BYTE_TIMEOUT_MS = 2000; // per chunk, waiting for bytes from the PC
+static const uint32_t IMG_MAX = 1024 * 1024;      // must match the device
+static const uint8_t IMG_CHUNK = 240;             // image bytes per IMG_DATA frame
+
+static const uint16_t FRAME_LEN = 256;
+static const uint8_t FRAME_PAYLOAD_MAX = 251;     // FRAME_LEN - 4 header bytes - 1 sum byte
 static const uint8_t REQ_MAGIC = 0xB1;
 static const uint8_t REP_MAGIC = 0xB2;
 
@@ -56,6 +84,11 @@ enum : uint8_t {
   CMD_MOUSE_MOVE = 0x20,
   CMD_MOUSE_BUTTON = 0x21,
   CMD_MOUSE_WHEEL = 0x22,
+  CMD_IMG_BEGIN = 0x30,
+  CMD_IMG_DATA = 0x31,
+  CMD_IMG_END = 0x32,
+  CMD_IMG_INFO = 0x33,
+  CMD_REBOOT_DOWNLOAD = 0x40,
 };
 
 static uint8_t seq = 0;
@@ -241,13 +274,16 @@ static void cmd_button(uint8_t action, const char *rest) {
   send_and_report(CMD_MOUSE_BUTTON, payload, 2, "ok");
 }
 
+static void set_pi(bool on) {
+  digitalWrite(POWER_GATE, on ? HIGH : LOW);
+  pi_on = on;
+}
+
 static void cmd_power(const char *rest) {
   if (strcmp(rest, "on") == 0) {
-    digitalWrite(POWER_GATE, HIGH);
-    pi_on = true;
+    set_pi(true);
   } else if (strcmp(rest, "off") == 0) {
-    digitalWrite(POWER_GATE, LOW);
-    pi_on = false;
+    set_pi(false);
   } else if (strcmp(rest, "") == 0) {
     // status only
   } else {
@@ -264,7 +300,7 @@ static void cmd_frame(const char *hex) {
   size_t n = 0;
   size_t hl = strlen(hex);
   if (hl == 0 || hl % 2 != 0 || hl / 2 > FRAME_LEN) {
-    reply("err usage: frame <hex, up to 32 bytes>");
+    reply("err usage: frame <hex, up to 256 bytes>");
     return;
   }
   for (size_t i = 0; i < hl; i += 2) {
@@ -305,6 +341,129 @@ static void cmd_frame(const char *hex) {
   }
 }
 
+static void put_u32(uint8_t *p, uint32_t v) {
+  p[0] = v & 0xFF;
+  p[1] = (v >> 8) & 0xFF;
+  p[2] = (v >> 16) & 0xFF;
+  p[3] = (v >> 24) & 0xFF;
+}
+
+static uint32_t get_u32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// Power-cycles the Pi around an image upload: off, upload over SPI, on. The image bytes come
+// from the PC on the same CDC port, right after the load line, and are streamed chunk by chunk.
+// If anything fails the Pi stays off.
+static void cmd_load(const char *rest) {
+  unsigned long len = 0, crc = 0;
+  if (sscanf(rest, "%lu %lx", &len, &crc) != 2 || len == 0 || len > IMG_MAX) {
+    reply("err usage: load <len> <crc32 hex>, then <len> raw bytes");
+    return;
+  }
+  set_pi(false);
+  delay(POWER_SETTLE_MS);
+
+  uint8_t rep[FRAME_LEN];
+  uint8_t begin[8];
+  put_u32(begin, (uint32_t)len);
+  put_u32(begin + 4, (uint32_t)crc);
+  if (!spi_command(CMD_IMG_BEGIN, begin, 8, rep) || rep[4] != 0) {
+    reply("err load: device refused the upload (SPI); Pi stays off");
+    return;
+  }
+
+  Serial.setTimeout(IMG_BYTE_TIMEOUT_MS);
+  uint8_t pl[4 + IMG_CHUNK];
+  for (uint32_t off = 0; off < len; off += IMG_CHUNK) {
+    uint32_t n = (len - off < IMG_CHUNK) ? (len - off) : IMG_CHUNK;
+    put_u32(pl, off);
+    if (Serial.readBytes((char *)pl + 4, n) != n) {
+      reply("err load: timeout reading image bytes; Pi stays off");
+      return;
+    }
+    if (!spi_command(CMD_IMG_DATA, pl, (uint8_t)(4 + n), rep) || rep[4] != 0) {
+      char out[80];
+      snprintf(out, sizeof(out), "err load: device refused data at offset %lu; Pi stays off",
+               (unsigned long)off);
+      reply(out);
+      return;
+    }
+  }
+
+  if (!spi_command(CMD_IMG_END, NULL, 0, rep)) {
+    reply("err load: no reply to IMG_END (SPI); Pi stays off");
+    return;
+  }
+  if (rep[4] != 0) {
+    char out[80];
+    snprintf(out, sizeof(out), "err load: device status %u at IMG_END (4 = CRC mismatch); Pi stays off",
+             rep[4]);
+    reply(out);
+    return;
+  }
+  set_pi(true);
+  char out[64];
+  snprintf(out, sizeof(out), "ok image %lu, Pi on", len);
+  reply(out);
+}
+
+static void cmd_image() {
+  uint8_t rep[FRAME_LEN];
+  if (!spi_command(CMD_IMG_INFO, NULL, 0, rep) || rep[4] != 0) {
+    reply("err no reply from device (SPI)");
+    return;
+  }
+  uint32_t n = get_u32(rep + 5), crc = get_u32(rep + 9);
+  char out[64];
+  if (n == 0) {
+    reply("ok image none");
+  } else {
+    snprintf(out, sizeof(out), "ok image %lu crc %08lx", (unsigned long)n, (unsigned long)crc);
+    reply(out);
+  }
+}
+
+// Resets the device S3 through its EN line. With download, GPIO0 is held low while EN is released,
+// so the ROM bootloader starts (download mode) instead of the firmware.
+static void s3_reset(bool download) {
+  digitalWrite(S3_BOOT, download ? LOW : HIGH);
+  digitalWrite(S3_EN, LOW);
+  delay(10);
+  digitalWrite(S3_EN, HIGH);
+  if (download) {
+    delay(100);                        // the ROM samples GPIO0 shortly after EN is released
+    digitalWrite(S3_BOOT, HIGH);
+  }
+}
+
+// Passes bytes both ways between the PC (this USB port) and the device's UART0, until both
+// directions have been silent for RELAY_IDLE_MS. The PC's esptool talks through this.
+static void relay_uart() {
+  // The idle timer counts only the PC's silence. The device side can carry noise or boot output
+  // that never stops, and counting it kept the relay running forever.
+  uint32_t last = millis();
+  while (millis() - last < RELAY_IDLE_MS) {
+    // Read from the PC only while the UART has room. A blocking UART write here lets the USB receive
+    // buffer overflow, and bytes of the PC's stream are lost.
+    while (Serial.available() > 0 && S3Uart.availableForWrite() > 0) {
+      S3Uart.write((uint8_t)Serial.read());
+      last = millis();
+    }
+    while (S3Uart.available() > 0) {
+      uint8_t b = (uint8_t)S3Uart.read();
+      // Wait a little for room in the PC's USB buffer, but never forever: a blocking write with the
+      // PC not reading wedges the bridge. The byte is dropped only if there is still no room.
+      uint32_t t0 = millis();
+      while (Serial.availableForWrite() <= 0 && millis() - t0 < 50) {
+      }
+      if (Serial.availableForWrite() > 0) {
+        Serial.write(b);
+      }
+    }
+  }
+}
+
 static void handle(char *cmd) {
   if (strcmp(cmd, "ping") == 0) {
     reply("ok pong bridge");
@@ -319,6 +478,32 @@ static void handle(char *cmd) {
     snprintf(out, sizeof(out), "ok bridge spi %lu ready %d power %s", (unsigned long)SPI_HZ,
              digitalRead(DEVICE_READY), pi_on ? "on" : "off");
     reply(out);
+    return;
+  }
+  if (strncmp(cmd, "load ", 5) == 0) {
+    cmd_load(cmd + 5);
+    return;
+  }
+  if (strcmp(cmd, "image") == 0) {
+    cmd_image();
+    return;
+  }
+  if (strcmp(cmd, "reset device") == 0) {
+    s3_reset(false);
+    reply("ok reset device");
+    return;
+  }
+  if (strcmp(cmd, "uart") == 0) {
+    relay_uart();                      // no reply: the bytes after this line are the PC's esptool
+    return;
+  }
+  if (strcmp(cmd, "download device") == 0) {
+    send_and_report(CMD_REBOOT_DOWNLOAD, NULL, 0, "ok download device: restarting into download mode");
+    return;
+  }
+  if (strcmp(cmd, "boot device") == 0) {
+    s3_reset(true);
+    reply("ok boot device (download mode)");
     return;
   }
   if (strncmp(cmd, "frame ", 6) == 0) {
@@ -406,6 +591,11 @@ void setup() {
   pinMode(DEVICE_READY, INPUT);
   pinMode(POWER_GATE, OUTPUT);
   digitalWrite(POWER_GATE, LOW);       // Pi off until asked
+  pinMode(S3_EN, OUTPUT_OPEN_DRAIN);   // released (high) until a reset is asked for
+  digitalWrite(S3_EN, HIGH);
+  pinMode(S3_BOOT, OUTPUT_OPEN_DRAIN);
+  digitalWrite(S3_BOOT, HIGH);
+  S3Uart.begin(S3_UART_BAUD, SERIAL_8N1, S3_UART_RX, S3_UART_TX);
   SPI.begin(SPI_SCK, SPI_MISO, SPI_MOSI, -1);   // CS is driven by hand, around each frame
   Serial.println("bridge: up, Pi off");
 }

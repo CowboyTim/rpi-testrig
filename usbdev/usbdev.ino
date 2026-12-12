@@ -5,8 +5,10 @@
 //   - HID mouse
 //   - mass storage: one read-only LUN, served from a test image held in PSRAM
 //
-// The test image is uploaded over the control UART (UART1, below) into PSRAM. PSRAM is lost
-// on an S3 reset, so the tester uploads again after any S3 reset. Flash is not used for the image.
+// The test image is uploaded into PSRAM over the SPI link from the bridge (the normal path, see
+// below), or over the control UART (UART1, below). Each accepted image is also saved to the 'disk'
+// data partition in flash (partitions.csv), and loaded back into PSRAM at boot. So the image
+// survives an S3 reset; the bridge only needs to upload again when the image changes.
 //
 // Control line (text, one command per line; replies end with a newline):
 //   ping                      -> ok pong
@@ -17,19 +19,28 @@
 //   click l|r|m               mouse button click
 //
 // SPI link from the bridge (ESP32-C3, role BRIDGE). The bridge is the SPI master; this board is
-// the slave. Frames are 32 bytes, full duplex, MSB first, SPI mode 0. The reply to frame N is
+// the slave. Frames are 256 bytes, full duplex, MSB first, SPI mode 0. The reply to frame N is
 // sent during frame N+1, so the bridge sends a NOP frame to collect it. READY is high while this
 // board can accept the next frame.
-//   request:  [0]=0xB1 [1]=seq [2]=cmd [3]=len [4..4+len)=payload [31]=sum of bytes 0..30
-//   reply:    [0]=0xB2 [1]=seq [2]=cmd [3]=len [4]=status [5..4+len)=data [31]=sum
-//   status: 0 ok, 1 bad frame, 2 unknown command
+//   request:  [0]=0xB1 [1]=seq [2]=cmd [3]=len [4..4+len)=payload [255]=sum of bytes 0..254
+//   reply:    [0]=0xB2 [1]=seq [2]=cmd [3]=len [4]=status [5..4+len)=data [255]=sum
+//   status: 0 ok, 1 bad frame, 2 unknown command, 3 address out of range, 4 CRC mismatch,
+//           5 no upload in progress
 //   cmd 0x00 NOP (no action, idle reply)
 //   cmd 0x01 PING                    -> data "pong"
-//   cmd 0x10 KBD_TEXT  payload: ASCII to type (up to 27 bytes)
+//   cmd 0x10 KBD_TEXT  payload: ASCII to type (up to 251 bytes)
 //   cmd 0x11 KBD_RAW   payload: action (0 down, 1 up, 2 tap), HID usage
 //   cmd 0x20 MOUSE_MOVE  payload: dx int16 LE, dy int16 LE (split into steps of 127)
 //   cmd 0x21 MOUSE_BUTTON payload: action (0 down, 1 up, 2 click), mask (1 left, 2 right, 4 middle)
 //   cmd 0x22 MOUSE_WHEEL payload: wheel int8
+//   cmd 0x30 IMG_BEGIN  payload: len u32 LE, crc32 u32 LE. Starts an upload and drops the old image
+//                       (the disk reads as zeros until IMG_END)
+//   cmd 0x31 IMG_DATA   payload: offset u32 LE, then up to 240 image bytes at that offset
+//   cmd 0x32 IMG_END    checks the CRC-32 of the whole image; the image is kept only if it matches,
+//                       then saved to flash (after the reply)
+//   cmd 0x33 IMG_INFO   data: len u32 LE, crc32 u32 LE (both 0 when there is no image)
+//   cmd 0x40 REBOOT_DOWNLOAD  reply ok, then the chip restarts into the ROM download mode (for
+//                       flashing over the bridge's UART). The image is reloaded from flash at boot.
 //
 // Needs ARDUINO_USB_MODE=0 (TinyUSB on OTG) and PSRAM=enabled. deploy.py sets both. The console
 // is UART0 (GPIO43/44): the USB-Serial/JTAG port is off in this mode.
@@ -49,6 +60,9 @@
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_system.h"
+#include "esp_partition.h"
+#include "soc/rtc_cntl_reg.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -62,10 +76,32 @@ static const uint32_t CTRL_BYTE_TIMEOUT_MS = 2000;
 // Test image buffer in PSRAM. Largest image accepted, in bytes.
 static const uint32_t IMAGE_MAX = 1024 * 1024;
 static const uint32_t MSC_BLOCK = 512;
+// Disk size in blocks: the full disk made by tools/make_disk.py (MBR + FAT32 partition). Must match
+// that script's PART_START + part_sectors. Blocks past the stored image read as zeros.
+static const uint32_t MSC_BLOCKS = 525335;
 
 static uint8_t *image = NULL;       // PSRAM buffer, allocated in setup()
 static uint32_t image_len = 0;      // 0 = no image loaded: the LUN reads as all zeros
 static uint32_t image_crc = 0;
+static bool uploading = false;      // an SPI upload is in progress (IMG_BEGIN .. IMG_END)
+static uint32_t upload_len = 0;     // length and CRC announced by IMG_BEGIN
+static uint32_t upload_crc = 0;
+static volatile bool download_reboot_pending = false;   // set by REBOOT_DOWNLOAD, acted on in loop()
+
+// Flash copy of the image, in the 'disk' data partition. Layout:
+//   [0..8)   magic "USBDISK1"
+//   [8..12)  image length, u32 LE
+//   [12..16) image CRC-32, u32 LE
+//   [16..)   image bytes
+// The header is written last. A save interrupted before that leaves no valid header, and the
+// CRC check at boot rejects a half-written image.
+static const char FLASH_MAGIC[8] = {'U', 'S', 'B', 'D', 'I', 'S', 'K', '1'};
+static const char *DISK_PARTITION = "disk";
+static const uint32_t FLASH_HDR = 16;
+static const esp_partition_t *disk_part = NULL;
+static uint32_t flash_len = 0;                  // what the flash holds (0 = none valid)
+static uint32_t flash_crc = 0;
+static volatile bool save_pending = false;      // set after an image is accepted; saved in loop()
 
 USBHIDKeyboard Keyboard;
 USBHIDMouse Mouse;
@@ -130,6 +166,79 @@ static void mouse_move(int dx, int dy) {
   }
 }
 
+static uint32_t le32_get(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void le32_put(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+  p[2] = (uint8_t)(v >> 16);
+  p[3] = (uint8_t)(v >> 24);
+}
+
+// Boot: copies the flash image into PSRAM if its header and CRC are good.
+static void flash_load() {
+  disk_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, DISK_PARTITION);
+  if (!disk_part) {
+    Serial.println("usbdev: no 'disk' flash partition; the image is not kept across resets");
+    return;
+  }
+  uint8_t hdr[FLASH_HDR];
+  if (esp_partition_read(disk_part, 0, hdr, FLASH_HDR) != ESP_OK || memcmp(hdr, FLASH_MAGIC, 8) != 0) {
+    Serial.println("usbdev: flash disk holds no image");
+    return;
+  }
+  uint32_t len = le32_get(hdr + 8), crc = le32_get(hdr + 12);
+  if (len == 0 || len > IMAGE_MAX || FLASH_HDR + len > disk_part->size) {
+    Serial.printf("usbdev: flash image length %lu invalid, ignored\n", (unsigned long)len);
+    return;
+  }
+  if (esp_partition_read(disk_part, FLASH_HDR, image, len) != ESP_OK) {
+    Serial.println("usbdev: flash read failed, no image");
+    return;
+  }
+  if (crc32_update(0, image, len) != crc) {
+    Serial.println("usbdev: flash image CRC mismatch, ignored");
+    return;
+  }
+  image_len = len;
+  image_crc = crc;
+  flash_len = len;
+  flash_crc = crc;
+  Serial.printf("usbdev: image %lu bytes loaded from flash\n", (unsigned long)len);
+}
+
+// Runs from loop(), never from the SPI task: erasing flash stalls the CPU for a while.
+static void flash_save() {
+  if (!disk_part || image_len == 0) return;
+  uint32_t len = image_len, crc = image_crc;
+  if (len == flash_len && crc == flash_crc) return;      // already stored: no erase, no wear
+  uint32_t span = (FLASH_HDR + len + 4095) & ~4095u;    // erase whole sectors, header sector included
+  if (span > disk_part->size) {
+    Serial.println("usbdev: image does not fit the disk partition, not saved");
+    return;
+  }
+  flash_len = 0;                                         // until the new header is written
+  flash_crc = 0;
+  if (esp_partition_erase_range(disk_part, 0, span) != ESP_OK ||
+      esp_partition_write(disk_part, FLASH_HDR, image, len) != ESP_OK) {
+    Serial.println("usbdev: flash save failed");
+    return;
+  }
+  uint8_t hdr[FLASH_HDR] = {0};
+  memcpy(hdr, FLASH_MAGIC, 8);
+  le32_put(hdr + 8, len);
+  le32_put(hdr + 12, crc);
+  if (esp_partition_write(disk_part, 0, hdr, FLASH_HDR) != ESP_OK) {
+    Serial.println("usbdev: flash header write failed");
+    return;
+  }
+  flash_len = len;
+  flash_crc = crc;
+  Serial.printf("usbdev: image %lu bytes saved to flash\n", (unsigned long)len);
+}
+
 // Reads the image bytes that follow a "load" line, and checks them against the CRC.
 static void do_load(uint32_t len, uint32_t want_crc) {
   char out[64];
@@ -161,6 +270,7 @@ static void do_load(uint32_t len, uint32_t want_crc) {
   }
   image_len = len;
   image_crc = crc;
+  save_pending = true;
   snprintf(out, sizeof(out), "ok %lu", (unsigned long)len);
   reply(out);
 }
@@ -251,8 +361,8 @@ static const int SPI_MOSI = 11;
 static const int SPI_MISO = 13;
 static const int SPI_READY = 9;        // output: high while a frame can be accepted
 
-static const uint8_t FRAME_LEN = 32;
-static const uint8_t FRAME_PAYLOAD_MAX = 27;
+static const uint16_t FRAME_LEN = 256;
+static const uint8_t FRAME_PAYLOAD_MAX = 251;   // FRAME_LEN - 4 header bytes - 1 sum byte
 static const uint8_t REQ_MAGIC = 0xB1;
 static const uint8_t REP_MAGIC = 0xB2;
 
@@ -264,8 +374,20 @@ enum : uint8_t {
   CMD_MOUSE_MOVE = 0x20,
   CMD_MOUSE_BUTTON = 0x21,
   CMD_MOUSE_WHEEL = 0x22,
+  CMD_IMG_BEGIN = 0x30,
+  CMD_IMG_DATA = 0x31,
+  CMD_IMG_END = 0x32,
+  CMD_IMG_INFO = 0x33,
+  CMD_REBOOT_DOWNLOAD = 0x40,
 };
-enum : uint8_t { ST_OK = 0, ST_BAD = 1, ST_UNKNOWN = 2 };
+enum : uint8_t {
+  ST_OK = 0,
+  ST_BAD = 1,
+  ST_UNKNOWN = 2,
+  ST_RANGE = 3,
+  ST_CRC = 4,
+  ST_NO_UPLOAD = 5,
+};
 
 static DMA_ATTR uint8_t spi_rx[FRAME_LEN];
 static DMA_ATTR uint8_t spi_tx[2][FRAME_LEN];   // double buffer: one queued, one being built
@@ -291,6 +413,17 @@ static void build_reply(uint8_t *out, uint8_t seq, uint8_t cmd, uint8_t status,
     memcpy(out + 5, data, n);
   }
   out[FRAME_LEN - 1] = frame_sum(out);
+}
+
+static uint32_t get_u32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void put_u32(uint8_t *p, uint32_t v) {
+  p[0] = v & 0xFF;
+  p[1] = (v >> 8) & 0xFF;
+  p[2] = (v >> 16) & 0xFF;
+  p[3] = (v >> 24) & 0xFF;
 }
 
 // Runs one request and writes the reply frame to 'out'.
@@ -362,6 +495,66 @@ static void spi_execute(const uint8_t *req, uint8_t *out) {
         return;
       }
       Mouse.move(0, 0, (int8_t)p[0]);
+      break;
+    case CMD_IMG_BEGIN: {
+      if (len < 8) {
+        build_reply(out, seq, cmd, ST_BAD, NULL, 0);
+        return;
+      }
+      uint32_t n = get_u32(p), crc = get_u32(p + 4);
+      if (!image || n == 0 || n > IMAGE_MAX) {
+        build_reply(out, seq, cmd, ST_RANGE, NULL, 0);
+        return;
+      }
+      image_len = 0;                 // the disk reads as zeros until IMG_END
+      upload_len = n;
+      upload_crc = crc;
+      uploading = true;
+      break;
+    }
+    case CMD_IMG_DATA: {
+      if (!uploading) {
+        build_reply(out, seq, cmd, ST_NO_UPLOAD, NULL, 0);
+        return;
+      }
+      if (len < 5) {
+        build_reply(out, seq, cmd, ST_BAD, NULL, 0);
+        return;
+      }
+      uint32_t off = get_u32(p);
+      uint32_t n = (uint32_t)len - 4;
+      if (off > upload_len || n > upload_len - off) {
+        build_reply(out, seq, cmd, ST_RANGE, NULL, 0);
+        return;
+      }
+      memcpy(image + off, p + 4, n);
+      break;
+    }
+    case CMD_IMG_END: {
+      if (!uploading) {
+        build_reply(out, seq, cmd, ST_NO_UPLOAD, NULL, 0);
+        return;
+      }
+      uploading = false;
+      uint32_t crc = crc32_update(0, image, upload_len);
+      if (crc != upload_crc) {
+        build_reply(out, seq, cmd, ST_CRC, NULL, 0);
+        return;
+      }
+      image_len = upload_len;
+      image_crc = crc;
+      save_pending = true;
+      break;
+    }
+    case CMD_IMG_INFO: {
+      uint8_t d[8];
+      put_u32(d, image_len);
+      put_u32(d + 4, image_len ? image_crc : 0);
+      build_reply(out, seq, cmd, ST_OK, d, 8);
+      return;
+    }
+    case CMD_REBOOT_DOWNLOAD:
+      download_reboot_pending = true;     // the restart happens in loop(), after this reply is sent
       break;
     default:
       build_reply(out, seq, cmd, ST_UNKNOWN, NULL, 0);
@@ -440,9 +633,11 @@ void setup() {
   MSC.isWritable(false);
   MSC.onRead(msc_read);
   MSC.onWrite(msc_write);
-  // Capacity is fixed at the buffer size. Reads past the loaded image return zeros.
+  // Capacity is the full disk. Reads past the loaded image return zeros.
   if (image) {
-    MSC.begin(IMAGE_MAX / MSC_BLOCK, MSC_BLOCK);
+    flash_load();                      // before the LUN is up, so the first host read sees the image
+    MSC.begin(MSC_BLOCKS, MSC_BLOCK);
+    MSC.mediaPresent(true);            // begin() does not; without it the host sees no media (size 0)
   }
 
   Keyboard.begin();
@@ -455,4 +650,15 @@ void setup() {
 
 void loop() {
   poll_control();
+  if (save_pending) {
+    save_pending = false;
+    flash_save();
+  }
+  if (download_reboot_pending) {
+    // The reply to REBOOT_DOWNLOAD goes out in the bridge's next (NOP) frame. Wait for it.
+    delay(300);
+    // Ask the ROM for download mode on the next boot, then restart.
+    REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+    esp_restart();
+  }
 }
