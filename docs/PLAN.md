@@ -74,11 +74,9 @@ Not started. Each needs a design before code:
 
 ## Open items
 
-- The Pi's LED flickers and its console on `/dev/ttyUSB0` stays silent. Suspected brown-out from the
-  OTG VBUS and 5 V supply. Not resolved.
 - UART flashing fails at the esptool stub upload (bit errors on the wire). USB flashing works.
-- EN (GPIO1) and GPIO0 (GPIO10) are not wired, so `reset device` and `boot device` do nothing.
-  `download device` over SPI works.
+- EN (GPIO1) and GPIO0 (GPIO10) are not wired and will not be. `reset device` and `boot device`
+  have no effect. Use `download device` over SPI, then one RESET tap on the S3.
 
 ## Unverified on the board
 
