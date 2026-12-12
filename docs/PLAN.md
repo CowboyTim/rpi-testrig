@@ -35,6 +35,10 @@ The Pi boots from USB in the preferred test. A small SD card holds only `bootcod
 on the OTG port. Success means the ESP32-S3 replaces the SD card as the normal boot medium.
 Keyboard and mouse input on the Pi is also needed.
 
+Verified on the board: the Pi booted `KERNEL.IMG` from the S3's disk over its OTG port, through a
+FAT32 image (211492 bytes, read in 624 ms). The kernel then started and reached the BASIC prompt. The S3
+enumerated as keyboard and mass storage on the Pi's host.
+
 ## Host side (Pi, rpi-basic; untested on the board)
 
 - The Pi's DWC2 host already handles HID keyboard and mass storage, but not a composite
@@ -81,8 +85,7 @@ Not started. Each needs a design before code:
 ## Unverified on the board
 
 - BSC slave pins (18/19) and the FIFO depth. The datasheet does not give the FIFO depth.
-- Composite USB configuration on the Pi's DWC2 host.
-- The mouse on the Pi's host.
+- The mouse on the Pi's host (the keyboard and mass storage are verified there).
 
 ## Next steps
 
@@ -93,7 +96,8 @@ Not started. Each needs a design before code:
    Verified on Linux (dmesg): VID 303a PID 1001, product "ESP32S3_DEV", serial `9C139EF05078`
    (the MAC without colons). Interfaces: HID keyboard (`hid-generic`, input16), HID mouse
    (input17), mass storage (`usb-storage`, 64 MB "usbdev test disk", write-protected, zeros).
-   Not yet verified: the mouse on a Pi host, the control UART, and a FAT32 image in place of zeros.
+   Verified on a Pi host: keyboard and mass storage enumerate, and the Pi boots `KERNEL.IMG` from the
+   S3's FAT32 disk. Not yet verified: the mouse on a Pi host, and the control UART.
 2. The test image is uploaded into PSRAM (`load <len> <crc32>` over the control UART, or IMG_BEGIN
    over SPI from the bridge) and saved to the `disk` flash partition. The S3 has its own power supply,
    so the image survives Pi power cycles. It is reloaded from flash after an S3 reset. Verified on the
