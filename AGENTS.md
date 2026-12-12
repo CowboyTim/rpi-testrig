@@ -86,6 +86,8 @@ can be changed between runs over a UART.
   board and what is not. Don't mark something verified unless the board confirmed it.
 - Keep the sketch's control protocol described in its header comment in step with the code.
 - Don't flash the board, or put it into download mode, without the user asking for it.
+- Don't run `git clean -fdx`. It deletes the untracked `kernel-usb.img` (the kernel image) and the
+  `.claude/` folder. Remove only what you made, after checking `git status`.
 
 ## Verified so far
 

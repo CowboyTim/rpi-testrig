@@ -72,6 +72,14 @@ Not started. Each needs a design before code:
 - **UART:** the Pi's serial console (`/dev/ttyUSB0` on the Pi side) and the test path.
 - **GPIO:** drive and read the Pi's GPIO lines, to test them and the wiring.
 
+## Open items
+
+- The Pi's LED flickers and its console on `/dev/ttyUSB0` stays silent. Suspected brown-out from the
+  OTG VBUS and 5 V supply. Not resolved.
+- UART flashing fails at the esptool stub upload (bit errors on the wire). USB flashing works.
+- EN (GPIO1) and GPIO0 (GPIO10) are not wired, so `reset device` and `boot device` do nothing.
+  `download device` over SPI works.
+
 ## Unverified on the board
 
 - BSC slave pins (18/19) and the FIFO depth. The datasheet does not give the FIFO depth.
