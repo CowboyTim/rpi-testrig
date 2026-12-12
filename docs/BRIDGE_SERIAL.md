@@ -59,8 +59,9 @@ PC  --CDC line (/dev/ttyACM*)-->  bridge (C3)  --SPI-->  device (S3)  --USB OTG-
 Error replies look like `err usage: ...`, `err no reply from device (SPI)`, or
 `err device status <n>` (the S3's status code; `4` is a CRC mismatch).
 
-Keyboard and mouse commands return `ok` when the S3 accepted them. **Their effect on the Pi has
-not been verified.** Don't treat `ok` as proof that the Pi got the input.
+Keyboard commands return `ok` when the S3 accepted them. On the Pi, `text` and `key tap` were verified:
+they typed a BASIC program, and `key tap 0x3E` (F5) ran it. Mouse effects are not verified. Don't treat
+`ok` as proof that the Pi got the input.
 
 ## Loading a disk image (`load`)
 
@@ -128,4 +129,5 @@ This example has not been run against the board. Check `ping` and `image` first.
 
 - Verified on the bench: `ping`, `ping device` (20 of 20 round trips), `image` and `load` with CRC
   check, `download device`, and flash persistence across an S3 reset.
-- Not verified: keyboard, mouse and `wheel` effects on the Pi; `load` at 921600 baud; UART flashing.
+- Verified on the Pi: keyboard input through `text` and `key tap` (typed a program, F5 ran it).
+- Not verified: mouse and `wheel` effects on the Pi; `load` at 921600 baud; UART flashing.

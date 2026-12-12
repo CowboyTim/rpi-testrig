@@ -85,7 +85,7 @@ Not started. Each needs a design before code:
 ## Unverified on the board
 
 - BSC slave pins (18/19) and the FIFO depth. The datasheet does not give the FIFO depth.
-- The mouse on the Pi's host (the keyboard and mass storage are verified there).
+- The mouse on the Pi's host (the keyboard is verified: text and F5 through the bridge ran a BASIC program).
 
 ## Next steps
 

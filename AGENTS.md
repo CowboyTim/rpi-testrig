@@ -94,6 +94,8 @@ can be changed between runs over a UART.
 - Composite enumeration on Linux: keyboard, mouse, and a mass-storage disk (verified with dmesg).
 - Composite enumeration on the Pi: keyboard and mass storage. The Pi boots `KERNEL.IMG` from the S3's
   FAT32 disk over its OTG port and reaches the BASIC prompt.
+- Keyboard on the Pi: `text` and `key tap` through the bridge typed a BASIC program, and F5 (`key tap 0x3E`)
+  ran it, with the output seen on the Pi's console.
 - Flash via download mode and `deploy.py flash`.
 - The PSRAM build compiles. Flashed; the image is kept in the `disk` flash partition and survives an
   S3 reset (`image` reports the same CRC after a RESET tap, with no re-upload). On the host, the
@@ -103,5 +105,5 @@ can be changed between runs over a UART.
 
 - The mouse on the Pi's host.
 - The control UART on GPIO4/5.
-- The mouse on the Pi (keyboard and mass storage are verified).
+- The mouse on the Pi.
 - Upload at 921600 baud.
