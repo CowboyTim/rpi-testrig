@@ -1,4 +1,7 @@
-# Plan: ESP32-S3 USB test device
+# Plan: rpi-testrig
+
+The rig tests the Raspberry Pi Zero W. Its first part is the ESP32-S3 USB test device. Later parts
+can test the Pi's I2C, SPI, UART and GPIO. None of those is built yet.
 
 ## Goal
 
@@ -59,6 +62,15 @@ The Pi is the I2C slave; the ESP32-S3 is the master. The Pi answers at 7-bit add
 When the Pi side changes, update it here and say so in the change.
 
 The Pi side is currently at BIOS version 19.
+
+## Planned: other Pi buses
+
+Not started. Each needs a design before code:
+
+- **I2C:** the debug link above (the Pi is the slave, the S3 the master).
+- **SPI:** a bus test against the Pi's SPI pins, to check the link and the pin map.
+- **UART:** the Pi's serial console (`/dev/ttyUSB0` on the Pi side) and the test path.
+- **GPIO:** drive and read the Pi's GPIO lines, to test them and the wiring.
 
 ## Unverified on the board
 

@@ -4,8 +4,9 @@ Guidance for AI coding agents working in this repository.
 
 ## What this project is
 
-Firmware and tooling for an ESP32-S3 that acts as a test device for a Raspberry Pi Zero W (the
-"rpi-basic" project is the Pi side). The S3 is a composite USB device on its USB-C (OTG) port with:
+Firmware and tooling for `rpi-testrig`, a test rig for a Raspberry Pi Zero W (the "rpi-basic"
+project is the Pi side). The first part is an ESP32-S3 test device for the Pi's USB. The rig is
+meant to test the Pi's other buses too (see `docs/PLAN.md`). The S3 is a composite USB device on its USB-C (OTG) port with:
 
 - a HID keyboard and a HID mouse
 - a read-only mass-storage disk, served from a test image held in PSRAM
