@@ -43,7 +43,10 @@ PC  --CDC line (/dev/ttyACM*)-->  bridge (C3)  --SPI-->  device (S3)  --USB OTG-
 | `power` | `ok power on` / `ok power off` | Reports Pi power. |
 | `power on` / `power off` | same | Switches Pi power (MOSFET). |
 | `text <string>` | `ok` | Types the string on the Pi's keyboard. Long strings are split into chunks. |
-| `key down\|up\|tap <usage>` | `ok` | One HID keyboard usage. `key tap 0x04` is `a`. Usage is 0..255. `down` adds the key to the S3's HID report and sends it; the key stays down until `up`, `tap` (which releases it after the press), or an S3 reset. Several keys can be held at once (up to 6 non-modifier keys plus the modifiers 0xE0..0xE7). `up` on a key that is not held sends the current report unchanged. The bridge does not track held keys, and the firmware has no timeout. Key repeat is not done by the S3 or the bridge; the Pi side must implement it. |
+| `key down\|up <usage>` | `ok` | One HID keyboard usage, held or released now. `key down 0x04` is `a` held. Usage is 0..255. The key stays down until `up` or an S3 reset. Several keys can be held at once (up to 6 non-modifier keys plus the modifiers 0xE0..0xE7). `up` on a key that is not held sends the current report unchanged. The bridge does not track held keys, and the firmware has no timeout. Key repeat is not done by the S3 or the bridge; the Pi side must implement it. |
+| `key tap <usage>` | `ok` | Down and up at once, with no hold time. `key tap 0x04` is `a`, `key tap 0x28` is Enter. |
+| `key tap <usage> <hold_ms> [jitter_ms]` | `ok` / `err key up failed (SPI): the key may still be down` | Down, wait `hold_ms` plus or minus up to `jitter_ms` (random, never negative), then up. `hold 0` is down and up as fast as SPI allows. The bridge does the waiting, so the S3 stays responsive. |
+| `wait <ms> [jitter_ms]` | `ok` | Pause the bridge for `ms` plus or minus up to `jitter_ms`. `0` is allowed. Use it for gaps between commands. While it waits, the bridge reads no serial input, so input sent during the wait is buffered until it finishes. Limit: 60000 ms per value. |
 | `move <dx> <dy>` | `ok` | Relative mouse move, each -32768..32767. |
 | `click l\|r\|m` | `ok` | Mouse click: left, right or middle. |
 | `button down\|up\|click l\|r\|m` | `ok` | Mouse button, separate from click. |

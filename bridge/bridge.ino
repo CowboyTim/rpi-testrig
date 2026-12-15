@@ -9,7 +9,10 @@
 //   ping device                -> ok pong device            (round trip over SPI)
 //   info                       -> ok bridge spi <hz> ready <0|1>
 //   text <string>              types the string on the Pi's keyboard
-//   key down|up|tap <usage>    HID keyboard usage, e.g. "key tap 0x04" (a)
+//   key down|up <usage>        HID keyboard usage held or released now, e.g. "key down 0x04" (a)
+//   key tap <usage>            down and up at once, e.g. "key tap 0x28" (Enter)
+//   key tap <usage> <hold> [j] down, wait <hold> ms +/- <j> ms, up. Hold 0 is as fast as SPI goes
+//   wait <ms> [j]              pause the bridge <ms> +/- <j> ms (0 allowed), for timing between commands
 //   move <dx> <dy>             relative mouse move
 //   click l|r|m                mouse click
 //   button down|up|click l|r|m mouse button, separately from click
@@ -36,6 +39,7 @@
 // Pins are a first choice; confirm them against the board.
 
 #include <SPI.h>
+#include <esp_random.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -176,16 +180,6 @@ static bool spi_command(uint8_t cmd, const uint8_t *payload, uint8_t len, uint8_
   return false;
 }
 
-static bool parse_u8(const char *s, uint8_t *out) {
-  char *end = NULL;
-  unsigned long v = strtoul(s, &end, 0);
-  if (end == s || v > 255) {
-    return false;
-  }
-  *out = (uint8_t)v;
-  return true;
-}
-
 // Sends a command with a payload and reports the device's status.
 static void send_and_report(uint8_t cmd, const uint8_t *payload, uint8_t len, const char *ok_text) {
   uint8_t rep[FRAME_LEN];
@@ -219,7 +213,47 @@ static void cmd_text(const char *s) {
   reply("ok");
 }
 
+// Timing helpers. Durations are in ms, 0..TIME_MAX_MS. Jitter is a uniform random offset in
+// [-jitter, +jitter], taken from the C3's hardware RNG, and the result is never negative.
+static const long TIME_MAX_MS = 60000;
+
+static bool only_spaces(const char *p) {
+  while (*p == ' ') p++;
+  return *p == '\0';
+}
+
+static bool parse_ms(const char **p, long *out) {
+  while (**p == ' ') (*p)++;
+  char *end = NULL;
+  long v = strtol(*p, &end, 0);
+  if (end == *p || v < 0 || v > TIME_MAX_MS) {
+    return false;
+  }
+  *p = end;
+  *out = v;
+  return true;
+}
+
+static uint32_t jittered_ms(long base, long jitter) {
+  long v = base;
+  if (jitter > 0) {
+    v += (long)(esp_random() % (uint32_t)(2 * jitter + 1)) - jitter;
+  }
+  return v < 0 ? 0 : (uint32_t)v;
+}
+
+// One HID keyboard report change on the S3 (a = 0 down, 1 up). Reports the SPI result only.
+static bool kbd_raw(uint8_t a, uint8_t usage) {
+  uint8_t payload[2] = {a, usage};
+  uint8_t rep[FRAME_LEN];
+  return spi_command(CMD_KBD_RAW, payload, 2, rep) && rep[4] == 0;
+}
+
+// key down|up <usage>            the usage is held or released now
+// key tap <usage>                down and up at once (no timing)
+// key tap <usage> <hold> [jit]   down, wait hold +/- jit ms, up. hold 0 is down-up as fast as SPI goes.
 static void cmd_key(const char *rest) {
+  const char *usage_err = "err usage: key down|up <usage> | key tap <usage> [hold_ms [jitter_ms]]";
   char action[8] = {0};
   const char *p = rest;
   size_t i = 0;
@@ -227,21 +261,58 @@ static void cmd_key(const char *rest) {
     action[i++] = *p++;
   }
   while (*p == ' ') p++;
-  uint8_t usage;
-  if (!parse_u8(p, &usage)) {
-    reply("err usage: key down|up|tap <usage>");
+  char *end = NULL;
+  unsigned long u = strtoul(p, &end, 0);
+  if (end == p || u > 255) {
+    reply(usage_err);
     return;
   }
-  uint8_t a;
-  if (strcmp(action, "down") == 0) a = 0;
-  else if (strcmp(action, "up") == 0) a = 1;
-  else if (strcmp(action, "tap") == 0) a = 2;
-  else {
-    reply("err usage: key down|up|tap <usage>");
+  uint8_t usage = (uint8_t)u;
+  p = end;
+  if (strcmp(action, "down") == 0 || strcmp(action, "up") == 0) {
+    if (!only_spaces(p)) {
+      reply(usage_err);
+      return;
+    }
+    uint8_t payload[2] = {(uint8_t)(action[0] == 'd' ? 0 : 1), usage};
+    send_and_report(CMD_KBD_RAW, payload, 2, "ok");
     return;
   }
-  uint8_t payload[2] = {a, usage};
-  send_and_report(CMD_KBD_RAW, payload, 2, "ok");
+  if (strcmp(action, "tap") != 0) {
+    reply(usage_err);
+    return;
+  }
+  if (only_spaces(p)) {
+    uint8_t payload[2] = {2, usage};
+    send_and_report(CMD_KBD_RAW, payload, 2, "ok");
+    return;
+  }
+  long hold = 0, jitter = 0;
+  if (!parse_ms(&p, &hold) || (!only_spaces(p) && (!parse_ms(&p, &jitter) || !only_spaces(p)))) {
+    reply(usage_err);
+    return;
+  }
+  if (!kbd_raw(0, usage)) {
+    reply("err key down failed (SPI)");
+    return;
+  }
+  delay(jittered_ms(hold, jitter));
+  if (!kbd_raw(1, usage)) {
+    reply("err key up failed (SPI): the key may still be down");
+    return;
+  }
+  reply("ok");
+}
+
+// wait <ms> [jitter_ms]: a pause on the bridge, for timing between commands.
+static void cmd_wait(const char *rest) {
+  long ms = 0, jitter = 0;
+  if (!parse_ms(&rest, &ms) || (!only_spaces(rest) && (!parse_ms(&rest, &jitter) || !only_spaces(rest)))) {
+    reply("err usage: wait <ms> [jitter_ms]");
+    return;
+  }
+  delay(jittered_ms(ms, jitter));
+  reply("ok");
 }
 
 static bool parse_button(char c, uint8_t *mask) {
@@ -516,6 +587,10 @@ static void handle(char *cmd) {
   }
   if (strncmp(cmd, "key ", 4) == 0) {
     cmd_key(cmd + 4);
+    return;
+  }
+  if (strncmp(cmd, "wait", 4) == 0 && (cmd[4] == '\0' || cmd[4] == ' ')) {
+    cmd_wait(cmd + 4);
     return;
   }
   if (strncmp(cmd, "move ", 5) == 0) {
