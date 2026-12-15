@@ -43,7 +43,7 @@ PC  --CDC line (/dev/ttyACM*)-->  bridge (C3)  --SPI-->  device (S3)  --USB OTG-
 | `power` | `ok power on` / `ok power off` | Reports Pi power. |
 | `power on` / `power off` | same | Switches Pi power (MOSFET). |
 | `text <string>` | `ok` | Types the string on the Pi's keyboard. Long strings are split into chunks. |
-| `key down\|up\|tap <usage>` | `ok` | One HID keyboard usage. `key tap 0x04` is `a`. Usage is 0..255. |
+| `key down\|up\|tap <usage>` | `ok` | One HID keyboard usage. `key tap 0x04` is `a`. Usage is 0..255. `down` adds the key to the S3's HID report and sends it; the key stays down until `up`, `tap` (which releases it after the press), or an S3 reset. Several keys can be held at once (up to 6 non-modifier keys plus the modifiers 0xE0..0xE7). `up` on a key that is not held sends the current report unchanged. The bridge does not track held keys, and the firmware has no timeout. Key repeat is not done by the S3 or the bridge; the Pi side must implement it. |
 | `move <dx> <dy>` | `ok` | Relative mouse move, each -32768..32767. |
 | `click l\|r\|m` | `ok` | Mouse click: left, right or middle. |
 | `button down\|up\|click l\|r\|m` | `ok` | Mouse button, separate from click. |
