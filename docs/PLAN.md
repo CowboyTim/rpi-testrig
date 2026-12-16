@@ -99,6 +99,39 @@ When the Pi side changes, update it here and say so in the change.
 The Pi side is currently at BIOS version 19. Still unverified: the BSC slave pins (18/19) and the
 FIFO depth, which the datasheet does not give.
 
+## Planned: USB hub on the Pi's OTG port
+
+Not started. The Pi has one OTG port, so a hub may be needed later. The S3 cannot fake a hub:
+its USB controller has one device address, and a hub's downstream devices each need their own.
+So the hub is a real USB 2.0 hub board between the Pi's OTG port and the rig devices.
+
+- **Wiring:** Pi OTG to hub upstream port. The S3 (usbdev1) on one downstream port. Later, a
+  second rig device or a stick on another port. The hub's own power is separate.
+- **Test:** the Pi enumerates the hub, then the S3 behind it (keyboard, mouse, both LUNs). Then
+  `usb unplug` / `usb plug` on the S3, to check that the Pi's hub driver re-enumerates it.
+- **Pi side:** the Pi's kernel must include the hub driver (rpi-basic's work to confirm).
+- **Open:** the hub board's power path and whether the Pi's OTG supply can take the extra load.
+
+### Several S3s on one bridge
+
+Yes, one bridge can serve several S3s, with changes:
+
+- **SPI bus:** SCK, MOSI and MISO can be shared. Each S3 gets its own CS line, and its own
+  READY line. Only one CS is low at a time. MISO must be released (not driven) on an unselected S3.
+- **Per-device lines:** each S3 also needs EN and GPIO0 for reset and download mode, and optionally
+  its own UART pair. The bridge pins used today are 0, 1, 3, 4, 5, 6, 7, 10, 20 and 21. The
+  C3's free pins are few (2, 8 and 9 are the remaining candidates, but 2, 8 and 9 are strapping
+  pins on the C3; check them against the datasheet). A second S3 needs at least CS and READY,
+  which may fit, but EN, GPIO0 and UART for two devices will not. A second bridge or an I/O
+  expander may be needed.
+- **Protocol:** frames carry no device address. The bridge would select the device by CS, and
+  commands like `ping device` and `download device` would need a device index (for example
+  `ping device 2`). The header in `usbdev/usbdev.ino` and `bridge/bridge.ino` would change
+  together.
+- **Identity:** each S3 gets its own `boards.toml` entry (MAC, role). `deploy.py` would need to
+  pick the S3 by MAC, and the bridge would need to know which port is which.
+- **Not verified:** nothing above is built or tested.
+
 ## Planned: other Pi buses
 
 Not started. Each needs a design before code:
