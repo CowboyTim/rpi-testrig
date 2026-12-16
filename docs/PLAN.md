@@ -52,12 +52,15 @@ Verified on the board:
 - Flashing: `download device` over SPI, then `deploy.py flash device`. The hash was verified, and one
   RESET tap on the S3 followed.
 
-Built, not yet flashed or verified:
+Built and flashed, verified on the host only:
 
 - A second mass-storage LUN (LUN 1): a writable 512 KiB FAT12 (vfat) volume in PSRAM, formatted at
-  every boot and not saved to flash. The firmware builds. The FAT12 layout was checked on the host
-  (BPB, FAT copies, label), but not mounted. Not yet seen by the Pi, and no write has been tested.
-  Open question: the Pi's boot ROM must still boot from LUN 0.
+  every boot and not saved to flash (`0d52247`). The 1 MiB build failed on the Pi (MEDIUM NOT PRESENT; likely
+  the second PSRAM allocation did not fit), so the disk is now 512 KiB. The FAT12 layout was checked on
+  the host (BPB, FAT copies, label). Flashed over USB-C, and on this PC the kernel attaches `sdc`:
+  1024 blocks, 512 KiB, write protect off, media present, no partition table. Not yet verified on the
+  Pi, and no write has been tested. The Pi's FAT driver mounts only FAT32, so it needs FAT12 support
+  before it can read this disk. Open question: the Pi's boot ROM must still boot from LUN 0.
 
 Not verified on the board:
 

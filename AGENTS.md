@@ -112,3 +112,5 @@ can be changed between runs over the bridge's serial line.
 - The control UART on GPIO4/5.
 - `usb unplug` / `usb plug` on the Pi (soft disconnect and re-enumeration). Built, not yet flashed to the S3.
 - Upload at 921600 baud.
+- LUN 1 (the scratch disk) on the Pi: mount, FAT12 read and writes. Flashed (`0d52247`) and visible
+  on this PC as a 512 KiB disk; the Pi's FAT driver needs FAT12 support first.
