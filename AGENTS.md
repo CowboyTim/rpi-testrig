@@ -9,7 +9,8 @@ project is the Pi side). The first part is an ESP32-S3 test device for the Pi's 
 meant to test the Pi's other buses too (see `docs/PLAN.md`). The S3 is a composite USB device on its USB-C (OTG) port with:
 
 - a HID keyboard and a HID mouse
-- a read-only mass-storage disk, served from a test image held in PSRAM
+- mass storage with two LUNs: LUN 0 is a read-only disk served from a test image held in PSRAM; LUN 1
+  is a writable 512 KiB FAT12 (vfat) scratch disk held in PSRAM, formatted at each boot and not saved to flash
 
 The S3 has its own power supply, not the Pi's. The Pi boots from the S3 disk, and the test image
 can be changed between runs over the bridge's serial line.
@@ -74,7 +75,8 @@ can be changed between runs over the bridge's serial line.
 - The test image is held in PSRAM and saved to the `disk` flash partition after each accepted upload.
   The image is reloaded from flash at boot (magic + length + CRC-32 header, checked before use). The
   `load` command and the SPI upload both check a CRC-32 (zlib polynomial) before accepting an image.
-- Mass storage is read-only. Writing from the Pi is out of scope for now.
+- Mass storage LUN 0 (the test image) is read-only. LUN 1 (the scratch disk) is writable, lives in PSRAM
+  only, and is reformatted at every boot, so anything written to it is lost on an S3 reset.
 - The image is saved to flash only when it changes (the save skips the erase when flash already holds
   the same length and CRC). The flash wear was discussed and approved. Don't save on every boot.
 - The I2C debug link has no authentication. It is for bench use only.

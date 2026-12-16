@@ -3,7 +3,10 @@
 // One USB device with three interfaces, seen by the host (the Pi):
 //   - HID keyboard
 //   - HID mouse
-//   - mass storage: one read-only LUN, served from a test image held in PSRAM
+//   - mass storage, two LUNs:
+//       LUN 0: read-only disk, served from a test image held in PSRAM
+//       LUN 1: writable 512 KiB FAT12 volume (vfat on Linux) held in PSRAM. Formatted at every boot,
+//              never saved to flash, so its contents are lost on an S3 reset
 //
 // The test image is uploaded into PSRAM over the SPI link from the bridge (the normal path, see
 // below), or over the control UART (UART1, below). Each accepted image is also saved to the 'disk'
@@ -108,7 +111,8 @@ static volatile bool save_pending = false;      // set after an image is accepte
 
 USBHIDKeyboard Keyboard;
 USBHIDMouse Mouse;
-USBMSC MSC;
+USBMSC MSC;     // LUN 0: the test image disk (read-only)
+USBMSC MSC2;    // LUN 1: the writable scratch disk. Same MSC interface, so no extra descriptor
 
 // ---- CRC-32 (zlib polynomial, same result as zlib.crc32) ----------------------
 
@@ -147,6 +151,94 @@ static int32_t msc_write(uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_
   (void)offset;
   (void)buffer;
   return bufsize;   // not writable: the host is told so, and the data is dropped
+}
+
+// ---- mass storage LUN 1: writable FAT12 volume in PSRAM ----------------------------
+
+static const uint32_t RW_BLOCK = 512;
+static const uint32_t RW_BLOCKS = 1024;             // 512 KiB (PSRAM is 2 MB; the image buffer takes 1 MiB)
+static const uint32_t RW_SPC = 2;                   // sectors per cluster (492 clusters: FAT12)
+static const uint32_t RW_RESERVED = 1;
+static const uint32_t RW_FATS = 2;
+static const uint32_t RW_ROOT_ENTRIES = 512;        // 32 sectors of 32-byte entries
+static const uint32_t RW_FAT_SECTORS = 3;           // 1006 FAT12 entries = 1509 bytes
+static const uint32_t RW_ROOT_SECTORS = RW_ROOT_ENTRIES * 32 / RW_BLOCK;
+static uint8_t *rw_disk = NULL;                     // PSRAM buffer, allocated in setup()
+
+static void le16_put(uint8_t *p, uint16_t v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+}
+
+// Writes an empty FAT12 volume with a volume label, over the whole buffer.
+static void rw_format(uint8_t *d) {
+  memset(d, 0, RW_BLOCKS * RW_BLOCK);
+  // Boot sector (BIOS parameter block)
+  d[0] = 0xEB;
+  d[1] = 0x3C;
+  d[2] = 0x90;
+  memcpy(d + 3, "MSDOS5.0", 8);
+  le16_put(d + 11, RW_BLOCK);                 // bytes per sector
+  d[13] = RW_SPC;
+  le16_put(d + 14, RW_RESERVED);
+  d[16] = RW_FATS;
+  le16_put(d + 17, RW_ROOT_ENTRIES);
+  le16_put(d + 19, RW_BLOCKS);                // total sectors (16-bit field)
+  d[21] = 0xF8;                               // media: fixed disk
+  le16_put(d + 22, RW_FAT_SECTORS);
+  le16_put(d + 24, 32);                       // sectors per track (geometry only)
+  le16_put(d + 26, 2);                        // heads
+  d[36] = 0x80;                               // drive number
+  d[38] = 0x29;                               // extended boot signature
+  const uint32_t serial = 0x52570001u;        // volume serial, little endian
+  for (int i = 0; i < 4; i++) {
+    d[39 + i] = (uint8_t)(serial >> (8 * i));
+  }
+  memcpy(d + 43, "RWDISK     ", 11);          // volume label (11 bytes)
+  memcpy(d + 54, "FAT12   ", 8);
+  d[510] = 0x55;
+  d[511] = 0xAA;
+  // FAT copies: entry 0 = media byte, entry 1 = end-of-chain marker. Everything else is free.
+  for (uint32_t f = 0; f < RW_FATS; f++) {
+    uint8_t *fat = d + (RW_RESERVED + f * RW_FAT_SECTORS) * RW_BLOCK;
+    fat[0] = 0xF8;
+    fat[1] = 0xFF;
+    fat[2] = 0xFF;
+  }
+  // Root directory: one volume label entry
+  uint8_t *root = d + (RW_RESERVED + RW_FATS * RW_FAT_SECTORS) * RW_BLOCK;
+  memcpy(root, "RWDISK     ", 11);
+  root[11] = 0x08;                            // attribute: volume label
+}
+
+static int32_t rw_read(uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize) {
+  const uint32_t size = RW_BLOCKS * RW_BLOCK;
+  uint32_t addr = lba * RW_BLOCK + offset;
+  uint8_t *dst = (uint8_t *)buffer;
+  if (addr >= size) {
+    memset(dst, 0, bufsize);
+    return bufsize;
+  }
+  uint32_t n = size - addr;
+  if (n > bufsize) {
+    n = bufsize;
+  }
+  memcpy(dst, rw_disk + addr, n);
+  memset(dst + n, 0, bufsize - n);
+  return bufsize;
+}
+
+static int32_t rw_write(uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize) {
+  const uint32_t size = RW_BLOCKS * RW_BLOCK;
+  uint32_t addr = lba * RW_BLOCK + offset;
+  if (addr < size) {
+    uint32_t n = size - addr;
+    if (n > bufsize) {
+      n = bufsize;
+    }
+    memcpy(rw_disk + addr, buffer, n);
+  }
+  return bufsize;   // bytes past the end of the volume are dropped
 }
 
 // ---- control line -----------------------------------------------------------
@@ -676,6 +768,23 @@ void setup() {
     flash_load();                      // before the LUN is up, so the first host read sees the image
     MSC.begin(MSC_BLOCKS, MSC_BLOCK);
     MSC.mediaPresent(true);            // begin() does not; without it the host sees no media (size 0)
+  }
+
+  // LUN 1: writable scratch disk, formatted here so the first host read sees an empty FAT12 volume.
+  rw_disk = (uint8_t *)ps_malloc(RW_BLOCKS * RW_BLOCK);
+  if (!rw_disk) {
+    Serial.println("usbdev: PSRAM allocation failed, scratch disk disabled");
+  }
+  MSC2.vendorID("usbdev");
+  MSC2.productID("scratch disk");
+  MSC2.productRevision("0.1");
+  MSC2.isWritable(true);
+  MSC2.onRead(rw_read);
+  MSC2.onWrite(rw_write);
+  if (rw_disk) {
+    rw_format(rw_disk);
+    MSC2.begin(RW_BLOCKS, RW_BLOCK);
+    MSC2.mediaPresent(true);
   }
 
   Keyboard.begin();

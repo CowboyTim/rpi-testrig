@@ -80,8 +80,11 @@ they typed a BASIC program, and `key tap 0x3E` (F5) ran it. Mouse effects are no
 The S3 keeps the image in its `disk` flash partition, so it survives an S3 reset. Upload again only
 when the image changes. Check with `image` first: it reports the length and CRC the S3 holds.
 
-Mass storage on the Pi is read-only, and the image is a FAT32 disk. `tools/make_disk.py` builds one
-from a kernel image: `python3 tools/make_disk.py KERNEL.IMG out.bin`.
+Mass storage on the Pi is read-only, and the image is a FAT32 disk. The S3 also exposes a second LUN,
+a writable 512 KiB FAT12 volume in PSRAM. It is formatted at every boot and not saved to flash, so its
+contents are gone after an S3 reset. The bridge has no command for it.
+
+The FAT32 image is built by `tools/make_disk.py` from a kernel image: `python3 tools/make_disk.py KERNEL.IMG out.bin`.
 
 ## The `uart` command (not a control channel)
 

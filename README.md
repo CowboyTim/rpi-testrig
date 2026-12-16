@@ -5,6 +5,7 @@ presents one composite USB device:
 
 - a HID keyboard and a HID mouse, to type and move on the Pi
 - a read-only mass-storage disk, a FAT32 partition holding `KERNEL.IMG`, served from PSRAM
+- a second, writable mass-storage disk (LUN 1): a 512 KiB FAT12 volume in PSRAM, empty at every boot
 
 An ESP32-C3 (the bridge) sits on the PC's USB. It sends commands and images to the device over SPI.
 The device keeps a copy of the disk image in its flash, so the image survives a device reset.
