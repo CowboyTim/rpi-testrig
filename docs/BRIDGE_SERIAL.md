@@ -136,5 +136,8 @@ This example has not been run against the board. Check `ping` and `image` first.
   check, `download device`, and flash persistence across an S3 reset.
 - Verified on the Pi: keyboard input through `text` and `key tap` (typed a program, F5 ran it).
 - `usb unplug` and `usb plug`: replies verified on the bench (`usb unplug 2000` ok in 2.01 s, then
-  `ping device` ok). Whether the Pi sees the disconnect and re-enumeration is not yet checked.
-- Not verified: mouse and `wheel` effects on the Pi; `load` at 921600 baud; UART flashing.
+  `ping device` ok). On the Pi (UART log): the port went empty about 1 s after the command, and the
+  keyboard came back on re-enumeration with no errors. Mass storage re-enumeration is not verified,
+  because the Pi's SD card took precedence.
+- Not verified: mouse and `wheel` effects on the Pi; `load` at 921600 baud; UART flashing; the mass
+  storage mount and remove path after `usb unplug`.
