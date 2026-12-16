@@ -25,7 +25,7 @@
 //   request:  [0]=0xB1 [1]=seq [2]=cmd [3]=len [4..4+len)=payload [255]=sum of bytes 0..254
 //   reply:    [0]=0xB2 [1]=seq [2]=cmd [3]=len [4]=status [5..4+len)=data [255]=sum
 //   status: 0 ok, 1 bad frame, 2 unknown command, 3 address out of range, 4 CRC mismatch,
-//           5 no upload in progress
+//           5 no upload in progress, 6 USB core not found (USB_LINK)
 //   cmd 0x00 NOP (no action, idle reply)
 //   cmd 0x01 PING                    -> data "pong"
 //   cmd 0x10 KBD_TEXT  payload: ASCII to type (up to 251 bytes)
@@ -41,6 +41,9 @@
 //   cmd 0x33 IMG_INFO   data: len u32 LE, crc32 u32 LE (both 0 when there is no image)
 //   cmd 0x40 REBOOT_DOWNLOAD  reply ok, then the chip restarts into the ROM download mode (for
 //                       flashing over the bridge's UART). The image is reloaded from flash at boot.
+//   cmd 0x50 USB_LINK   payload: action (0 detach, 1 attach). Soft disconnect of the OTG port: the
+//                       host sees the device unplugged (0), then enumerates it again (1). Status
+//                       ST_USB if the USB core is not where expected (nothing is changed then).
 //
 // Needs ARDUINO_USB_MODE=0 (TinyUSB on OTG) and PSRAM=enabled. deploy.py sets both. The console
 // is UART0 (GPIO43/44): the USB-Serial/JTAG port is off in this mode.
@@ -379,6 +382,7 @@ enum : uint8_t {
   CMD_IMG_END = 0x32,
   CMD_IMG_INFO = 0x33,
   CMD_REBOOT_DOWNLOAD = 0x40,
+  CMD_USB_LINK = 0x50,
 };
 enum : uint8_t {
   ST_OK = 0,
@@ -387,7 +391,31 @@ enum : uint8_t {
   ST_RANGE = 3,
   ST_CRC = 4,
   ST_NO_UPLOAD = 5,
+  ST_USB = 6,
 };
+
+// Soft disconnect of the OTG port. The DWC2 core's DCTL register has SFTDISCON (bit 1): set, the
+// core tells the host the device is gone (D+ pull-up off); clear, the host enumerates it again.
+// Base address is the S3 USB OTG core (0x6008_0000, as on the S2); the GSNPSID register at +0x40
+// holds the Synopsys ID "OT" (0x4F54....), which is checked before DCTL is touched.
+static const uint32_t USB_OTG_BASE = 0x60080000;
+static const uint32_t USB_OTG_GSNPSID = USB_OTG_BASE + 0x40;
+static const uint32_t USB_OTG_DCTL = USB_OTG_BASE + 0x804;
+static const uint32_t USB_DCTL_SFTDISCON = 1u << 1;
+
+static bool usb_link_set(bool attached) {
+  volatile uint32_t *id = (volatile uint32_t *)USB_OTG_GSNPSID;
+  if ((*id & 0xFFFF0000u) != 0x4F540000u) {
+    return false;
+  }
+  volatile uint32_t *dctl = (volatile uint32_t *)USB_OTG_DCTL;
+  if (attached) {
+    *dctl &= ~USB_DCTL_SFTDISCON;
+  } else {
+    *dctl |= USB_DCTL_SFTDISCON;
+  }
+  return true;
+}
 
 static DMA_ATTR uint8_t spi_rx[FRAME_LEN];
 static DMA_ATTR uint8_t spi_tx[2][FRAME_LEN];   // double buffer: one queued, one being built
@@ -555,6 +583,16 @@ static void spi_execute(const uint8_t *req, uint8_t *out) {
     }
     case CMD_REBOOT_DOWNLOAD:
       download_reboot_pending = true;     // the restart happens in loop(), after this reply is sent
+      break;
+    case CMD_USB_LINK:
+      if (len < 1 || p[0] > 1) {
+        build_reply(out, seq, cmd, ST_BAD, NULL, 0);
+        return;
+      }
+      if (!usb_link_set(p[0] == 1)) {
+        build_reply(out, seq, cmd, ST_USB, NULL, 0);
+        return;
+      }
       break;
     default:
       build_reply(out, seq, cmd, ST_UNKNOWN, NULL, 0);

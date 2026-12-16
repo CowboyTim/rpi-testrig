@@ -47,6 +47,8 @@ PC  --CDC line (/dev/ttyACM*)-->  bridge (C3)  --SPI-->  device (S3)  --USB OTG-
 | `key tap <usage>` | `ok` | Down and up at once, with no hold time. `key tap 0x04` is `a`, `key tap 0x28` is Enter. |
 | `key tap <usage> <hold_ms> [jitter_ms]` | `ok` / `err key up failed (SPI): the key may still be down` | Down, wait `hold_ms` plus or minus up to `jitter_ms` (random, never negative), then up. `hold 0` is down and up as fast as SPI allows. The bridge does the waiting, so the S3 stays responsive. |
 | `wait <ms> [jitter_ms]` | `ok` | Pause the bridge for `ms` plus or minus up to `jitter_ms`. `0` is allowed. Use it for gaps between commands. While it waits, the bridge reads no serial input, so input sent during the wait is buffered until it finishes. Limit: 60000 ms per value. |
+| `usb unplug [ms]` | `ok` / `err usb unplug failed (SPI): ...` / `err usb replug failed (SPI): ...` | Soft disconnect: the S3's USB port drops off the Pi's bus for `ms` (default 2000, max 60000), then is attached again, so the Pi sees an unplug and a replug. Reply comes after the re-attach. The bridge does the waiting. |
+| `usb plug` | `ok` / `err usb plug failed (SPI)` | Attach the S3 now. For recovery after a failed `usb unplug`. |
 | `move <dx> <dy>` | `ok` | Relative mouse move, each -32768..32767. |
 | `click l\|r\|m` | `ok` | Mouse click: left, right or middle. |
 | `button down\|up\|click l\|r\|m` | `ok` | Mouse button, separate from click. |
@@ -133,4 +135,6 @@ This example has not been run against the board. Check `ping` and `image` first.
 - Verified on the bench: `ping`, `ping device` (20 of 20 round trips), `image` and `load` with CRC
   check, `download device`, and flash persistence across an S3 reset.
 - Verified on the Pi: keyboard input through `text` and `key tap` (typed a program, F5 ran it).
+- `usb unplug` and `usb plug`: replies verified on the bench (`usb unplug 2000` ok in 2.01 s, then
+  `ping device` ok). Whether the Pi sees the disconnect and re-enumeration is not yet checked.
 - Not verified: mouse and `wheel` effects on the Pi; `load` at 921600 baud; UART flashing.

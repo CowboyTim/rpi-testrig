@@ -13,6 +13,9 @@
 //   key tap <usage>            down and up at once, e.g. "key tap 0x28" (Enter)
 //   key tap <usage> <hold> [j] down, wait <hold> ms +/- <j> ms, up. Hold 0 is as fast as SPI goes
 //   wait <ms> [j]              pause the bridge <ms> +/- <j> ms (0 allowed), for timing between commands
+//   usb unplug [ms]            the device is detached from the Pi's USB for <ms> (default 2000, max
+//                              60000), then attached again. Reply after the re-attach
+//   usb plug                   attach the device now (recovery, after a failed unplug)
 //   move <dx> <dy>             relative mouse move
 //   click l|r|m                mouse click
 //   button down|up|click l|r|m mouse button, separately from click
@@ -93,6 +96,7 @@ enum : uint8_t {
   CMD_IMG_END = 0x32,
   CMD_IMG_INFO = 0x33,
   CMD_REBOOT_DOWNLOAD = 0x40,
+  CMD_USB_LINK = 0x50,
 };
 
 static uint8_t seq = 0;
@@ -312,6 +316,42 @@ static void cmd_wait(const char *rest) {
     return;
   }
   delay(jittered_ms(ms, jitter));
+  reply("ok");
+}
+
+// Sets the device's USB link: 0 detached (host sees it unplugged), 1 attached.
+static bool usb_link(uint8_t action) {
+  uint8_t payload[1] = {action};
+  uint8_t rep[FRAME_LEN];
+  return spi_command(CMD_USB_LINK, payload, 1, rep) && rep[4] == 0;
+}
+
+// usb unplug [ms]: detach, wait ms (default 2000), attach. usb plug: attach now.
+static void cmd_usb(const char *rest) {
+  const char *usage_err = "err usage: usb unplug [ms] | usb plug";
+  if (strncmp(rest, "plug", 4) == 0 && only_spaces(rest + 4)) {
+    reply(usb_link(1) ? "ok" : "err usb plug failed (SPI)");
+    return;
+  }
+  if (strncmp(rest, "unplug", 6) != 0) {
+    reply(usage_err);
+    return;
+  }
+  const char *p = rest + 6;
+  long ms = 2000;
+  if (!only_spaces(p) && (!parse_ms(&p, &ms) || !only_spaces(p))) {
+    reply(usage_err);
+    return;
+  }
+  if (!usb_link(0)) {
+    reply("err usb unplug failed (SPI): the device may still be attached");
+    return;
+  }
+  delay(ms);
+  if (!usb_link(1)) {
+    reply("err usb replug failed (SPI): the device is detached, send usb plug");
+    return;
+  }
   reply("ok");
 }
 
@@ -591,6 +631,10 @@ static void handle(char *cmd) {
   }
   if (strncmp(cmd, "wait", 4) == 0 && (cmd[4] == '\0' || cmd[4] == ' ')) {
     cmd_wait(cmd + 4);
+    return;
+  }
+  if (strncmp(cmd, "usb ", 4) == 0) {
+    cmd_usb(cmd + 4);
     return;
   }
   if (strncmp(cmd, "move ", 5) == 0) {

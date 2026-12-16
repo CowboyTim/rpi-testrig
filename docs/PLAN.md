@@ -59,6 +59,9 @@ Not verified on the board:
   its replies were checked.
 - Key repeat on the Pi. The rig holds a key down until released. Repeat must be done by the Pi side.
 - The control UART on GPIO4/5, and upload at 921600 baud.
+- `usb unplug` / `usb plug` (soft disconnect of the S3's OTG port, SFTDISCON in DCTL). Flashed to
+  the S3 and replies checked from the bridge. The Pi's view (disconnect, re-enumeration of keyboard
+  and mass storage) is not yet checked.
 
 ## Host side (Pi, rpi-basic)
 
