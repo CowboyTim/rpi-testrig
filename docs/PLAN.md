@@ -51,6 +51,10 @@ Verified on the board:
   to `kernel-usb.img`.
 - Flashing: `download device` over SPI, then `deploy.py flash device`. The hash was verified, and one
   RESET tap on the S3 followed.
+- `usb unplug` / `usb plug` on the Pi (rpi-basic): soft disconnect of the S3's OTG port (SFTDISCON in
+  DCTL). `usb unplug` removes U0: and U1:, `DIR` shows NO DRIVE while unplugged, and both come back as
+  FAT12 by themselves after `usb plug`. Earlier, the keyboard re-enumerated with no errors on the Pi.
+- The bridge's power off/on does not reach the Pi on this rig.
 
 Built and flashed, verified on the host only:
 
@@ -69,10 +73,8 @@ Not verified on the board:
   its replies were checked.
 - Key repeat on the Pi. The rig holds a key down until released. Repeat must be done by the Pi side.
 - The control UART on GPIO4/5, and upload at 921600 baud.
-- `usb unplug` / `usb plug` (soft disconnect of the S3's OTG port, SFTDISCON in DCTL). Flashed to
-  the S3 and verified from the bridge. On the Pi (UART log): the port went empty about 1 s after the
-  command, and the keyboard re-enumerated with no errors. Mass storage re-enumeration and the mount
-  and remove path are not verified yet.
+- Six Pi upload-and-REBOOT runs of the FAT12 disk: no enumeration failure on any boot. Only the
+  FAT12 disk on LUN 0 was tested, with no writes.
 
 ## Host side (Pi, rpi-basic)
 

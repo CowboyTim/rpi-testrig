@@ -99,6 +99,8 @@ can be changed between runs over the bridge's serial line.
   FAT32 disk over its OTG port and reaches the BASIC prompt.
 - Keyboard on the Pi: `text` and `key tap` through the bridge typed a BASIC program, and F5 (`key tap 0x3E`)
   ran it, with the output seen on the Pi's console.
+- `usb unplug` / `usb plug` on the Pi: both drives (U0: and U1:) drop out and come back as FAT12 after
+  `usb plug`. Six upload-and-REBOOT runs of the FAT12 disk on LUN 0 showed no enumeration failure.
 - Flash via download mode and `deploy.py flash`.
 - The PSRAM build compiles. Flashed; the image is kept in the `disk` flash partition and survives an
   S3 reset (`image` reports the same CRC after a RESET tap, with no re-upload). On the host, the
@@ -110,7 +112,6 @@ can be changed between runs over the bridge's serial line.
 - Key `tap` with hold and jitter, and `wait`, on the Pi. The replies were checked on the bridge only.
 - Key repeat on the Pi. The rig holds a key down until released; repeat is the Pi side's job.
 - The control UART on GPIO4/5.
-- `usb unplug` / `usb plug` on the Pi (soft disconnect and re-enumeration). Built, not yet flashed to the S3.
 - Upload at 921600 baud.
 - LUN 1 (the scratch disk) on the Pi: mount, FAT12 read and writes. Flashed (`0d52247`) and visible
   on this PC as a 512 KiB disk; the Pi's FAT driver needs FAT12 support first.
