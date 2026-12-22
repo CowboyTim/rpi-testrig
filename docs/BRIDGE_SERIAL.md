@@ -138,7 +138,7 @@ This example has not been run against the board. Check `ping` and `image` first.
 
 ## Status
 
-- Verified on the bench: `ping`, `ping device` (20 of 20 round trips), `image` and `load` with CRC
+- Verified on the bench: `help` (24 lines, then `ok help`, flashed in `8ceac67`), `ping`, `ping device` (20 of 20 round trips), `image` and `load` with CRC
   check, `download device`, and flash persistence across an S3 reset.
 - Verified on the Pi: keyboard input through `text` and `key tap` (typed a program, F5 ran it).
 - `usb unplug` and `usb plug`: replies verified on the bench (`usb unplug 2000` ok in 2.01 s, then

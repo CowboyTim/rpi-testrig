@@ -23,7 +23,7 @@ can be changed between runs over the bridge's serial line.
 - `bridge/bridge.ino`: the ESP32-C3 bridge (role BRIDGE). CDC serial to the PC, SPI master to the
   device, and the power MOSFET GPIO for the Pi. The device's EN and GPIO0 lines are not wired, so
   `reset device` and `boot device` do nothing. Commands are listed in `docs/BRIDGE_SERIAL.md`:
-  `ping`, `ping device`, `info`, `text`, `key down|up|tap` (with optional hold and jitter), `wait`, `usb unplug|plug`,
+  `help`, `ping`, `ping device`, `info`, `text`, `key down|up|tap` (with optional hold and jitter), `wait`, `usb unplug|plug`,
   `move`, `click`, `button`, `wheel`, `power`, `load <len> <crc>`, `image`, `download device`, `uart`,
   and `frame <hex>` (raw SPI frame diagnostic).
 - `docs/schematic/rig.svg`: block-level schematic of the rig (PC, bridge, device, Pi, the Pi's power
