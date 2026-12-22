@@ -28,7 +28,9 @@ PC  --CDC line (/dev/ttyACM*)-->  bridge (C3)  --SPI-->  device (S3)  --USB OTG-
 ## Line protocol
 
 - One command per line, ended by `\n`. A `\r` is ignored. Lines over 299 characters get `err line too long`.
-- Every command gets exactly one reply line, starting with `ok` or `err`, except `uart` (see below).
+- Every command gets exactly one reply line, starting with `ok` or `err`, except `uart` (see below)
+  and `help`, which sends one `help ...` line per command and then `ok help`. Read until a line that
+  starts with `ok` or `err`.
 - Commands are handled one at a time. Wait for the reply before you send the next.
 - Some device commands take a few tens of milliseconds. `load` takes longer: a power cycle, then
   the upload, which is bounded by a 2 s wait per 240-byte chunk. Use a read timeout of at least 30 s for `load`.
@@ -37,6 +39,7 @@ PC  --CDC line (/dev/ttyACM*)-->  bridge (C3)  --SPI-->  device (S3)  --USB OTG-
 
 | Command | Reply | What it does |
 |---|---|---|
+| `help` | `help <usage> ...` line per command, then `ok help` | Lists every command with its usage. Use it to check the bridge's command set against this table. |
 | `ping` | `ok pong bridge` | Bridge is alive. Send this first. |
 | `ping device` | `ok pong device` | Round trip to the S3 over SPI. Checks the link. |
 | `info` | `ok bridge spi <hz> ready <0\|1> power <on\|off>` | Link and Pi power state. |

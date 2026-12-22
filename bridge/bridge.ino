@@ -32,8 +32,11 @@
 //   uart                       relays the PC's bytes to the device's UART0 (ROM bootloader, for
 //                              flashing over UART) and back, at 115200, until both directions have
 //                              been silent for RELAY_IDLE_MS. No reply line: the PC runs esptool.
+//   help                       lists the commands above, one "help ..." line each, then "ok help"
+//   frame <hex>                diagnostic: raw SPI bytes to the device, two lines of hex back
 //
-// Replies: "ok ..." or "err <reason>".
+// Replies: "ok ..." or "err <reason>". The exceptions are "help" (many lines, ends with "ok help")
+// and "uart" (no reply). A client reads until a line that starts with "ok" or "err".
 //
 // SPI link (frames, layout in usbdev/usbdev.ino): 256 bytes, full duplex. The reply to a frame
 // comes in the next frame, so every command is one frame plus one NOP frame to collect the reply.
@@ -575,7 +578,46 @@ static void relay_uart() {
   }
 }
 
+// The text of "help". Keep it in step with the command set in the header comment above.
+static const char *const HELP_LINES[] = {
+  "help ping                          bridge is alive",
+  "help ping device                   round trip to the device over SPI",
+  "help info                          SPI clock, device READY, Pi power",
+  "help power                         report Pi power (on|off)",
+  "help power on|off                  switch Pi power (MOSFET)",
+  "help text <string>                 type the string on the Pi's keyboard",
+  "help key down|up <usage>           hold or release one HID usage, e.g. key down 0x04",
+  "help key tap <usage> [hold [jit]]  press and release; hold and jitter in ms",
+  "help wait <ms> [jit]               pause the bridge, ms +/- jit (max 60000 each)",
+  "help usb unplug [ms]               detach the device from the Pi's USB (default 2000, max 60000)",
+  "help usb plug                      attach the device now (recovery)",
+  "help move <dx> <dy>                relative mouse move, -32768..32767",
+  "help click l|r|m                   mouse click",
+  "help button down|up|click l|r|m    mouse button, separate from click",
+  "help wheel <n>                     mouse wheel, -127..127",
+  "help image                         what the device holds: ok image <len> crc <hex8>, or none",
+  "help load <len> <crc32 hex>        then exactly <len> raw bytes: upload an image, Pi is power-cycled",
+  "help download device               device enters ROM download mode, for flashing",
+  "help reset device                  no effect on this board (EN not wired)",
+  "help boot device                   no effect on this board (GPIO0 not wired)",
+  "help uart                          flashing relay for esptool; no reply line",
+  "help frame <hex>                   diagnostic: raw SPI bytes",
+  "help help                          this list",
+};
+
+static void cmd_help() {
+  for (size_t i = 0; i < sizeof(HELP_LINES) / sizeof(HELP_LINES[0]); i++) {
+    Serial.print(HELP_LINES[i]);
+    Serial.print('\n');
+  }
+  reply("ok help");
+}
+
 static void handle(char *cmd) {
+  if (strcmp(cmd, "help") == 0) {
+    cmd_help();
+    return;
+  }
   if (strcmp(cmd, "ping") == 0) {
     reply("ok pong bridge");
     return;
