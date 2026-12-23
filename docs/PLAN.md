@@ -114,8 +114,10 @@ port and the rig devices.
   `usb unplug` / `usb plug` re-enumeration test through the hub.
 - **Open:** the hub board's power path and whether the Pi's OTG supply can take the extra load.
 - **Planned, in rpi-basic (not this repo):** LEGO MINDSTORMS EV3 brick driver on a downstream port.
-  The EV3 presents USB ID 0694:0005. The direct-command format comes from LEGO's EV3 Communication
-  Developer Kit, not from memory.
+  The EV3 presents USB ID 0694:0005. The mindstorms session has used the brick as a HID device
+  (1024-byte reports), so its endpoints may be interrupt, not bulk. Unconfirmed: nobody has dumped
+  the descriptors yet. The direct-command format comes from LEGO's EV3 Communication Developer Kit,
+  not from memory.
 
 ### Several S3s on one bridge
 
