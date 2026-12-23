@@ -5,8 +5,8 @@ can test the Pi's I2C, SPI, UART and GPIO. None of those is built yet.
 
 ## Goal
 
-One ESP32-S3 as a composite USB device on the Raspberry Pi Zero W's OTG port. It is the
-only device on that port, so no powered hub is needed. Interfaces:
+One ESP32-S3 as a composite USB device on the Raspberry Pi Zero W's OTG port. It can sit directly on
+that port or behind a USB hub (see "USB hub on the Pi's OTG port" below). Interfaces:
 
 1. HID keyboard
 2. HID mouse
@@ -101,18 +101,21 @@ When the Pi side changes, update it here and say so in the change.
 The Pi side is currently at BIOS version 19. Still unverified: the BSC slave pins (18/19) and the
 FIFO depth, which the datasheet does not give.
 
-## Planned: USB hub on the Pi's OTG port
+## USB hub on the Pi's OTG port
 
-Not started. The Pi has one OTG port, so a hub may be needed later. The S3 cannot fake a hub:
-its USB controller has one device address, and a hub's downstream devices each need their own.
-So the hub is a real USB 2.0 hub board between the Pi's OTG port and the rig devices.
+Partly verified. The S3 cannot fake a hub: its USB controller has one device address, and a hub's
+downstream devices each need their own. So the hub is a real USB 2.0 hub board between the Pi's OTG
+port and the rig devices.
 
 - **Wiring:** Pi OTG to hub upstream port. The S3 (usbdev1) on one downstream port. Later, a
   second rig device or a stick on another port. The hub's own power is separate.
-- **Test:** the Pi enumerates the hub, then the S3 behind it (keyboard, mouse, both LUNs). Then
-  `usb unplug` / `usb plug` on the S3, to check that the Pi's hub driver re-enumerates it.
-- **Pi side:** the Pi's kernel must include the hub driver (rpi-basic's work to confirm).
+- **Verified on the board (reported by the owner):** the Pi's rpi-basic USB host handles the hub, and
+  the S3 behind it works. Not yet recorded: which S3 interfaces were checked, and the
+  `usb unplug` / `usb plug` re-enumeration test through the hub.
 - **Open:** the hub board's power path and whether the Pi's OTG supply can take the extra load.
+- **Planned, in rpi-basic (not this repo):** LEGO MINDSTORMS EV3 brick driver on a downstream port.
+  The EV3 presents USB ID 0694:0005. The direct-command format comes from LEGO's EV3 Communication
+  Developer Kit, not from memory.
 
 ### Several S3s on one bridge
 
